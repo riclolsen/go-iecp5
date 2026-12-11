@@ -106,10 +106,9 @@ func (c *Cache) Observe(ip netip.Addr, mac net.HardwareAddr) []Change {
 	ms := mac.String()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.expire(now)
 
 	var out []Change
-	r := c.ips[ip]
+	r := c.lookup(ip, now)
 	if r == nil {
 		c.makeRoom()
 		r = &ipRec{First: now}
@@ -118,7 +117,7 @@ func (c *Cache) Observe(ip netip.Addr, mac net.HardwareAddr) []Change {
 		prev, _ := net.ParseMAC(r.MAC)
 		out = append(out, Change{Kind: MACChanged, IP: ip, MAC: mac, PrevMAC: prev})
 	}
-	if m, ok := c.macs[ms]; ok && m.ip != ip {
+	if m, ok := c.macs[ms]; ok && m.ip != ip && now.Sub(m.last) < c.opt.TTL {
 		kind := IPChanged
 		if now.Sub(m.last) < c.opt.ActiveWindow {
 			kind = MACShared
@@ -143,8 +142,7 @@ func (c *Cache) ObserveCert(ip netip.Addr, fingerprint string) (Change, bool) {
 	now := c.opt.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	c.expire(now)
-	r := c.ips[ip]
+	r := c.lookup(ip, now)
 	if r == nil {
 		c.makeRoom()
 		r = &ipRec{First: now}
@@ -165,7 +163,7 @@ func (c *Cache) FirstMissing(ip netip.Addr) bool {
 	now := c.opt.Now()
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	r := c.ips[ip]
+	r := c.lookup(ip, now)
 	if r == nil {
 		c.makeRoom()
 		r = &ipRec{First: now, Last: now}
@@ -182,7 +180,7 @@ func (c *Cache) FirstMissing(ip netip.Addr) bool {
 func (c *Cache) MAC(ip netip.Addr) (net.HardwareAddr, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
-	r := c.ips[ip.Unmap()]
+	r := c.lookup(ip.Unmap(), c.opt.Now())
 	if r == nil || r.MAC == "" {
 		return nil, false
 	}
@@ -194,24 +192,28 @@ func (c *Cache) MAC(ip netip.Addr) (net.HardwareAddr, bool) {
 func (c *Cache) Len() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	c.expire(c.opt.Now())
 	return len(c.ips)
 }
 
-func (c *Cache) expire(now time.Time) {
-	if len(c.ips) >= c.opt.MaxEntries/2 {
-		for ip, r := range c.ips {
-			if now.Sub(r.Last) > c.opt.TTL {
-				c.removeIP(ip)
-			}
-		}
+// Check the requested IP on every access. Full sweeps are only needed
+// when enumerating the cache; insertion already evicts the oldest record.
+func (c *Cache) lookup(ip netip.Addr, now time.Time) *ipRec {
+	r := c.ips[ip]
+	if r != nil && now.Sub(r.Last) >= c.opt.TTL {
+		c.removeIP(ip)
+		return nil
 	}
-	// The reverse index is bounded on its own: it can hold MACs that no
-	// longer belong to any remembered IP.
-	if len(c.macs) >= c.opt.MaxEntries/2 {
-		for m, r := range c.macs {
-			if now.Sub(r.last) > c.opt.TTL {
-				delete(c.macs, m)
-			}
+	return r
+}
+
+func (c *Cache) expire(now time.Time) {
+	for ip := range c.ips {
+		c.lookup(ip, now)
+	}
+	for m, r := range c.macs {
+		if now.Sub(r.last) >= c.opt.TTL {
+			delete(c.macs, m)
 		}
 	}
 }
@@ -272,6 +274,7 @@ type saved struct {
 // and miss a device swapped while the process was down.
 func (c *Cache) Save(w io.Writer) error {
 	c.mu.Lock()
+	c.expire(c.opt.Now())
 	s := saved{IPs: make(map[string]*ipRec, len(c.ips))}
 	for ip, r := range c.ips {
 		cp := *r
@@ -289,9 +292,10 @@ func (c *Cache) Load(r io.Reader) error {
 	}
 	ips := make(map[netip.Addr]*ipRec, len(s.IPs))
 	macs := map[string]macRec{}
+	now := c.opt.Now()
 	for k, v := range s.IPs {
 		ip, err := netip.ParseAddr(k)
-		if err != nil || v == nil {
+		if err != nil || v == nil || now.Sub(v.Last) >= c.opt.TTL {
 			continue
 		}
 		ips[ip.Unmap()] = v

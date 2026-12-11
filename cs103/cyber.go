@@ -5,13 +5,16 @@
 package cs103
 
 import (
+	"sync/atomic"
+
 	"github.com/riclolsen/go-iecp5/cs101"
 	"github.com/riclolsen/go-iecp5/secevent"
 )
 
 // clientCyber is the security state of a Client.
 type clientCyber struct {
-	em secevent.Emitter
+	sessionID atomic.Uint64
+	em        secevent.Emitter
 }
 
 // SetCyberEventSink sets where the client delivers security events; nil turns
@@ -43,6 +46,9 @@ func (sf *Client) emit(e secevent.Event) {
 	}
 	if e.Peer.Network == "" {
 		e.Peer = secevent.PeerInfo{Network: "serial"}
+	}
+	if e.SessionID == 0 {
+		e.SessionID = sf.cyber.sessionID.Load()
 	}
 	sf.cyber.em.Emit(e)
 }

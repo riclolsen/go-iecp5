@@ -162,6 +162,7 @@ func NewClient(handler ClientHandlerInterface, o *ClientOption) *Client {
 		onDeviceActive:   func(*Client, byte) {},
 	}
 	c.Clog.LogMode(true)
+	c.cyber.sessionID.Store(secevent.NextSessionID())
 	c.cyber.em.Protocol, c.cyber.em.Role = "iec103", "client"
 	return c
 }
@@ -207,11 +208,11 @@ func (sf *Client) SetOnDeviceActiveHandler(f func(c *Client, addr byte)) *Client
 // Start initiates the connection process in the background.
 func (sf *Client) Start() error {
 	sf.rwMux.Lock()
-	if sf.connStatus != statusInitial {
+	if atomic.LoadUint32(&sf.connStatus) != statusInitial {
 		sf.rwMux.Unlock()
 		return errors.New("client already started or starting")
 	}
-	sf.connStatus = statusConnecting
+	sf.setConnectStatus(statusConnecting)
 	sf.ctx, sf.cancel = context.WithCancel(context.Background())
 	sf.rwMux.Unlock()
 
@@ -225,6 +226,7 @@ func (sf *Client) connectionManager() {
 	transporter := cs101.NewTransporter(sf.option.config.Transport, sf.option.config.Serial, sf.option.config.TCP)
 	defer func() {
 		_ = transporter.Close()
+		sf.cyber.em.Close()
 		sf.setConnectStatus(statusInitial)
 		sf.Debug("Connection manager stopped")
 	}()
@@ -259,6 +261,7 @@ func (sf *Client) connectionManager() {
 		}
 
 		sf.Debug("%s connected successfully", desc)
+		sf.cyber.sessionID.Store(secevent.NextSessionID())
 		sf.port = conn
 		sf.setConnectStatus(statusConnected)
 
@@ -853,6 +856,9 @@ func (sf *Client) IsLinkActive() bool {
 
 // Close disconnects the client and stops all background goroutines.
 func (sf *Client) Close() error {
+	if atomic.LoadUint32(&sf.connStatus) == statusInitial {
+		sf.cyber.em.Close()
+	}
 	sf.rwMux.Lock()
 	if sf.cancel == nil {
 		sf.rwMux.Unlock()

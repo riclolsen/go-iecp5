@@ -156,3 +156,23 @@ func TestBusyConnectionIsReported(t *testing.T) {
 		t.Errorf("peer %v", e.Peer.RemoteAddr)
 	}
 }
+
+func TestSharedClientDispatcher(t *testing.T) {
+	opt := NewOption()
+	if err := opt.SetConfig(testConfig(ModeUnbalanced)); err != nil {
+		t.Fatal(err)
+	}
+	c := &collector{}
+	d := secevent.NewDispatcher(c, secevent.Options{AggregateWindow: time.Hour})
+	defer d.Close()
+	for i := 0; i < 2; i++ {
+		cli := NewClient(&cliHandler{}, opt)
+		cli.SetCyberDispatcher(d)
+		cli.ReportCyberEvent(secevent.Event{Kind: secevent.KindLinkUnexpectedAddr, LinkAddr: 1})
+		_ = cli.Close()
+	}
+	d.Close()
+	if len(c.ev) != 2 || c.ev[0].SessionID == 0 || c.ev[1].SessionID == 0 || c.ev[0].SessionID == c.ev[1].SessionID || d.Stats().Aggregated != 0 {
+		t.Fatalf("client events lost or combined: %+v", c.ev)
+	}
+}

@@ -26,7 +26,14 @@ With no sink set, events cost one atomic load. The request policy (read-only,
 denied functions, unknown objects, command age, rate limits) is enforced
 whether or not a sink is set; only the events are skipped.
 
-Several endpoints can share one dispatcher: `SetCyberDispatcher(d)`.
+An endpoint drains and closes its own dispatcher when its run loop exits.
+For endpoints that stop asynchronously, delivery can continue after `Close()`
+returns. Automatic reconnects keep the same dispatcher. If you restart a
+stopped endpoint, attach the sink again before starting it.
+
+Several endpoints can share one dispatcher with `SetCyberDispatcher(d)`.
+Each connection has its own session ID, so repeats on different links stay
+separate. The caller closes the shared dispatcher after all endpoints stop.
 
 ## What an event carries
 

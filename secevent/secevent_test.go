@@ -312,3 +312,20 @@ func TestWatchMACBaselinesAfterInitialMiss(t *testing.T) {
 	}
 	t.Fatal("no live MAC change reported after an initial miss")
 }
+
+func TestSharedDispatcherSeparatesSessionlessEvents(t *testing.T) {
+	c := &collector{}
+	d := NewDispatcher(c, Options{AggregateWindow: time.Hour})
+	var a, b Emitter
+	a.SetDispatcher(d)
+	b.SetDispatcher(d)
+	for _, em := range []*Emitter{&a, &b, &a, &b} {
+		em.Emit(Event{Kind: KindConnDialFailed})
+	}
+	a.Close()
+	b.Close()
+	d.Close()
+	if got := d.Stats().Aggregated; got != 2 {
+		t.Fatalf("aggregated %d repeats, want one per emitter", got)
+	}
+}

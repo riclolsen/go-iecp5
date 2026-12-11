@@ -171,6 +171,7 @@ func (sf *Server) run() {
 	transporter.SetBusyHandler(sf.reportBusy)
 	defer func() {
 		_ = transporter.Close()
+		sf.cyber.em.Close()
 		sf.setConnectStatus(statusInitial)
 		sf.Debug("Server run loop stopped")
 	}()
@@ -215,7 +216,9 @@ func (sf *Server) run() {
 // serveConn runs the protocol loops over one established connection until
 // it ends (Close, peer disconnect or I/O error).
 func (sf *Server) serveConn(conn io.ReadWriteCloser) {
+	sf.rwMux.Lock()
 	sf.port = conn
+	sf.rwMux.Unlock()
 	sf.setConnectStatus(statusConnected)
 	atomic.StoreUint32(&sf.linkStatus, linkStateReset)
 	sf.fcbExpected = true
@@ -254,8 +257,10 @@ drain:
 	sf.Debug("Connection context done, cleaning up connection.")
 	sf.setConnectStatus(statusDisconnected)
 	_ = sf.port.Close()
-	sf.port = nil
 	sf.wg.Wait() // Wait for loops to finish
+	sf.rwMux.Lock()
+	sf.port = nil
+	sf.rwMux.Unlock()
 }
 
 // frameRecvLoop reads from the serial port and parses CS101 frames.
@@ -935,19 +940,24 @@ func (sf *Server) Params() *asdu.Params {
 	return &sf.params
 }
 
-// UnderlyingConn is required by the asdu.Connect interface. A serial port is
-// not a net.Conn, so this returns nil; use Port to access the serial port.
+// UnderlyingConn returns the current TCP connection, or nil for serial links.
 func (sf *Server) UnderlyingConn() net.Conn {
-	return nil
+	conn, _ := sf.Port().(net.Conn)
+	return conn
 }
 
-// Port returns the underlying serial port (nil when disconnected).
+// Port returns the current transport, or nil when disconnected.
 func (sf *Server) Port() io.ReadWriteCloser {
+	sf.rwMux.RLock()
+	defer sf.rwMux.RUnlock()
 	return sf.port
 }
 
 // Close stops the server and closes the serial port.
 func (sf *Server) Close() error {
+	if atomic.LoadUint32(&sf.connStatus) == statusInitial {
+		sf.cyber.em.Close()
+	}
 	sf.rwMux.Lock()
 	if sf.cancel == nil { // Already closed or never started
 		sf.rwMux.Unlock()

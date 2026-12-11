@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/riclolsen/go-iecp5/asdu"
+	"github.com/riclolsen/go-iecp5/secevent"
 )
 
 // freeTCPAddr reserves an ephemeral local port and returns its address.
@@ -38,6 +39,8 @@ func TestTCPEncapsulatedExchange(t *testing.T) {
 	sh.srv = srv
 	srv.SetConfig(srvCfg) // re-creates the logger, so silence it afterwards
 	srv.SetLogMode(false)
+	serverEvents := &collector{}
+	srv.SetCyberEventSink(serverEvents)
 	srv.SetReconnectInterval(50 * time.Millisecond)
 	if err := srv.Start(); err != nil {
 		t.Fatalf("server start: %v", err)
@@ -57,6 +60,8 @@ func TestTCPEncapsulatedExchange(t *testing.T) {
 		t.Fatal("NewClient returned nil")
 	}
 	cli.SetLogMode(false)
+	clientEvents := &collector{}
+	cli.SetCyberEventSink(clientEvents)
 	if err := cli.Start(); err != nil {
 		t.Fatalf("client start: %v", err)
 	}
@@ -93,14 +98,27 @@ func TestTCPEncapsulatedExchange(t *testing.T) {
 		t.Fatal("primary never received the buffered interrogation response")
 	}
 
+	// Both ends must attribute events to the same TCP connection.
+	srv.ReportCyberEvent(secevent.Event{Kind: secevent.KindLinkForeignAddress})
+	cli.ReportCyberEvent(secevent.Event{Kind: secevent.KindLinkUnexpectedAddr})
+	a := serverEvents.wait(t, secevent.KindLinkForeignAddress)
+	b := clientEvents.wait(t, secevent.KindLinkUnexpectedAddr)
+	if a.Peer.Network != "tcp" || b.Peer.Network != "tcp" || a.Peer.LocalAddr.String() != addr ||
+		!a.Peer.RemoteAddr.IsValid() || a.Peer.RemoteAddr != b.Peer.LocalAddr || a.Peer.LocalAddr != b.Peer.RemoteAddr {
+		t.Fatalf("wrong TCP peers: server %+v, client %+v", a.Peer, b.Peer)
+	}
+	if a.SessionID == 0 || b.SessionID == 0 || a.SessionID == b.SessionID {
+		t.Fatalf("invalid session IDs: %d, %d", a.SessionID, b.SessionID)
+	}
+
 	// Close must unblock everything, including a pending Accept.
 	_ = cli.Close()
 	_ = srv.Close()
 	deadline = time.After(5 * time.Second)
-	for srv.connectStatus() != statusInitial {
+	for srv.connectStatus() != statusInitial || srv.cyberOn() || cli.cyberOn() {
 		select {
 		case <-deadline:
-			t.Fatal("server did not shut down (Accept not unblocked?)")
+			t.Fatal("server or event dispatchers did not shut down")
 		case <-time.After(10 * time.Millisecond):
 		}
 	}

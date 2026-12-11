@@ -44,6 +44,7 @@ func TestTCPEncapsulatedMaster(t *testing.T) {
 		t.Fatal("NewClient returned nil")
 	}
 	cli.SetLogMode(false)
+	cli.SetCyberEventSink(&collector{})
 	if err := cli.Start(); err != nil {
 		t.Fatalf("start: %v", err)
 	}
@@ -86,5 +87,13 @@ func TestTCPEncapsulatedMaster(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("command acknowledgement never arrived")
+	}
+
+	_ = cli.Close()
+	for end := time.Now().Add(3 * time.Second); cli.cyberOn(); {
+		if time.Now().After(end) {
+			t.Fatal("client dispatcher did not shut down")
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
