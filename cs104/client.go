@@ -157,22 +157,21 @@ func (sf *Client) Start() error {
 		sf.Warn("%s", advice)
 	}
 
-	go sf.running()
-	return nil
-}
-
-// Connect is
-func (sf *Client) running() {
-	var ctx context.Context
-
 	sf.rwMux.Lock()
 	if !atomic.CompareAndSwapUint32(&sf.status, initial, disconnected) {
 		sf.rwMux.Unlock()
-		return
+		return nil
 	}
-	ctx, sf.closeCancel = context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(context.Background())
+	sf.closeCancel = cancel
 	sf.rwMux.Unlock()
+	go sf.running(ctx)
+	return nil
+}
+
+func (sf *Client) running(ctx context.Context) {
 	defer sf.setConnectStatus(initial)
+	defer sf.cyber.Close()
 
 	for {
 		select {
@@ -193,7 +192,11 @@ func (sf *Client) running() {
 			if !sf.option.autoReconnect {
 				return
 			}
-			time.Sleep(sf.option.reconnectInterval)
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(sf.option.reconnectInterval):
+			}
 			continue
 		}
 		sf.Debug("connect success")
@@ -204,9 +207,8 @@ func (sf *Client) running() {
 		select {
 		case <-ctx.Done():
 			return
-		default:
-			// Random 500ms-1s retry to avoid fast retry causing many invalid connections to the server
-			time.Sleep(time.Millisecond * time.Duration(500+rand.Intn(500)))
+		// Jitter retries, but let shutdown interrupt the delay.
+		case <-time.After(time.Millisecond * time.Duration(500+rand.Intn(500))):
 		}
 	}
 }
@@ -706,6 +708,9 @@ func (sf *Client) UnderlyingConn() net.Conn {
 
 // Close close all
 func (sf *Client) Close() error {
+	if sf.connectStatus() == initial {
+		sf.cyber.Close()
+	}
 	sf.rwMux.Lock()
 	if sf.closeCancel != nil {
 		sf.closeCancel()

@@ -234,6 +234,7 @@ func (sf *Server) Close() error {
 	}
 	sf.mux.Unlock()
 	sf.wg.Wait()
+	sf.cyber.Close()
 	return err
 }
 

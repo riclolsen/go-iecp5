@@ -206,3 +206,69 @@ func TestNoSinkIsInert(t *testing.T) {
 		t.Error("accepted a value that raises no events")
 	}
 }
+
+func TestShutdownDrainsOwnedDispatcher(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &evCollector{}
+	srv := NewServer(&nullHandler{}).SetCyberEventSink(c)
+	srv.LogMode(false)
+	go func() { _ = srv.serve(l) }()
+	defer srv.Close()
+	cl, clientEvents := clientTo(t, l.Addr().String(), nil)
+	if err := cl.Start(); err != nil {
+		t.Fatal(err)
+	}
+	c.wait(t, secevent.KindConnAccepted)
+	if err := cl.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(4 * time.Second); cl.connectStatus() != initial && time.Now().Before(end); {
+		time.Sleep(time.Millisecond)
+	}
+	if cl.connectStatus() != initial || cl.cyberOn() {
+		t.Fatal("client dispatcher still running")
+	}
+	if _, ok := clientEvents.find(secevent.KindConnClosed); !ok {
+		t.Error("missing final client event")
+	}
+	if err := srv.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if srv.cyber.Enabled() {
+		t.Fatal("server dispatcher still running")
+	}
+	if _, ok := c.find(secevent.KindConnClosed); !ok {
+		t.Error("missing final server event")
+	}
+}
+
+func TestCloseDuringReconnectDrainsDispatcher(t *testing.T) {
+	opt := NewOption().SetAutoReconnect(true).SetReconnectInterval(time.Hour)
+	if err := opt.AddRemoteServer(freeAddr(t)); err != nil {
+		t.Fatal(err)
+	}
+	spec := NewServerSpecial(&nullHandler{}, opt).(*serverSpec)
+	spec.LogMode(false)
+	c := &evCollector{}
+	spec.SetCyberEventSink(c)
+	defer spec.Close()
+	if err := spec.Start(); err != nil {
+		t.Fatal(err)
+	}
+	c.wait(t, secevent.KindConnDialFailed)
+	if err := spec.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for end := time.Now().Add(3 * time.Second); !spec.IsClosed(); {
+		if time.Now().After(end) {
+			t.Fatal("shutdown blocked by reconnect delay")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	if spec.cyber.Enabled() {
+		t.Fatal("special server dispatcher still running")
+	}
+}

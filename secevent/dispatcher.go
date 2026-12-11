@@ -49,7 +49,14 @@ type Stats struct {
 	ByCategory map[Category]uint64
 }
 
+// Keep endpoint identity internal for events emitted before a session exists.
+type queuedEvent struct {
+	Event
+	source *Emitter
+}
+
 type aggKey struct {
+	source  *Emitter
 	session uint64
 	kind    Kind
 	ca      uint16
@@ -68,7 +75,7 @@ type aggEntry struct {
 type Dispatcher struct {
 	sink Sink
 	opt  Options
-	ch   chan Event
+	ch   chan queuedEvent
 	done chan struct{}
 	wg   sync.WaitGroup
 
@@ -94,7 +101,7 @@ func NewDispatcher(sink Sink, opt Options) *Dispatcher {
 	opt.defaults()
 	d := &Dispatcher{
 		sink: sink, opt: opt,
-		ch:         make(chan Event, opt.QueueSize),
+		ch:         make(chan queuedEvent, opt.QueueSize),
 		done:       make(chan struct{}),
 		byKind:     make(map[Kind]uint64),
 		byCategory: make(map[Category]uint64),
@@ -110,7 +117,9 @@ func (d *Dispatcher) MaxRaw() int { return d.opt.MaxRaw }
 
 // Emit queues e without blocking. It reports false when the event was
 // dropped because the queue is full or the Dispatcher is closed.
-func (d *Dispatcher) Emit(e Event) bool {
+func (d *Dispatcher) Emit(e Event) bool { return d.enqueue(e, nil) }
+
+func (d *Dispatcher) enqueue(e Event, source *Emitter) bool {
 	d.gate.RLock()
 	defer d.gate.RUnlock()
 	if d.closed {
@@ -122,7 +131,7 @@ func (d *Dispatcher) Emit(e Event) bool {
 	d.byCategory[e.Category]++
 	d.mu.Unlock()
 	select {
-	case d.ch <- e:
+	case d.ch <- queuedEvent{e, source}:
 		return true
 	default:
 		d.dropped.Add(1)
@@ -189,7 +198,8 @@ func (d *Dispatcher) run() {
 	}
 }
 
-func (d *Dispatcher) handle(e Event) {
+func (d *Dispatcher) handle(q queuedEvent) {
+	e := q.Event
 	d.reportDrops()
 	if e.Count == 0 {
 		e.Count = 1
@@ -199,7 +209,7 @@ func (d *Dispatcher) handle(e Event) {
 		d.deliver(e)
 		return
 	}
-	k := aggKey{e.SessionID, e.Kind, uint16(e.CommonAddr), uint32(e.IOA), uint8(e.TypeID), e.LinkAddr}
+	k := aggKey{q.source, e.SessionID, e.Kind, uint16(e.CommonAddr), uint32(e.IOA), uint8(e.TypeID), e.LinkAddr}
 	now := e.Time
 	if now.IsZero() {
 		now = time.Now()
@@ -279,7 +289,8 @@ func (d *Dispatcher) deliver(e Event) {
 // atomic load per Enabled check.
 type Emitter struct {
 	d        atomic.Pointer[Dispatcher]
-	owned    atomic.Bool
+	mu       sync.Mutex // protects dispatcher replacement and ownership
+	owned    bool
 	Protocol string
 	Role     string
 	Endpoint int
@@ -295,30 +306,25 @@ func (em *Emitter) SetSinkOptions(s Sink, opt Options) {
 	if s != nil {
 		nd = NewDispatcher(s, opt)
 	}
-	old := em.d.Swap(nd)
-	if old != nil && em.owned.Load() {
-		old.Close()
-	}
-	em.owned.Store(nd != nil)
+	em.replace(nd, nd != nil)
 }
 
 // SetDispatcher shares an existing Dispatcher between endpoints. The Emitter
 // does not close it.
-func (em *Emitter) SetDispatcher(d *Dispatcher) {
-	old := em.d.Swap(d)
-	if old != nil && em.owned.Load() {
-		old.Close()
-	}
-	em.owned.Store(false)
-}
+func (em *Emitter) SetDispatcher(d *Dispatcher) { em.replace(d, false) }
 
 // Close flushes and stops a Dispatcher this Emitter created.
-func (em *Emitter) Close() {
-	old := em.d.Swap(nil)
-	if old != nil && em.owned.Load() {
+func (em *Emitter) Close() { em.replace(nil, false) }
+
+func (em *Emitter) replace(next *Dispatcher, owned bool) {
+	em.mu.Lock()
+	old := em.d.Swap(next)
+	closeOld := em.owned
+	em.owned = owned
+	em.mu.Unlock()
+	if closeOld {
 		old.Close()
 	}
-	em.owned.Store(false)
 }
 
 // Enabled reports whether events are being collected. Callers check it before
@@ -373,5 +379,9 @@ func (em *Emitter) Emit(e Event) {
 		}
 		e.Raw = append([]byte(nil), e.Raw[:n]...)
 	}
-	d.Emit(e)
+	if e.SessionID == 0 {
+		d.enqueue(e, em)
+	} else {
+		d.Emit(e)
+	}
 }

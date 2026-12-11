@@ -125,3 +125,44 @@ func TestCacheReverseIndexBounded(t *testing.T) {
 		t.Fatalf("reverse index %d, ips %d, with MaxEntries 8", n, c.Len())
 	}
 }
+
+func TestCacheTTLBelowHalfCapacity(t *testing.T) {
+	now := time.Unix(1000, 0)
+	opt := CacheOptions{TTL: time.Hour, Now: func() time.Time { return now }}
+	c := NewCache(opt)
+	a, b := netip.MustParseAddr("192.0.2.1"), netip.MustParseAddr("192.0.2.2")
+	m1, m2 := mac("aa:bb:cc:00:00:01"), mac("aa:bb:cc:00:00:02")
+	c.Observe(a, m1)
+	c.ObserveCert(a, "old")
+	c.FirstMissing(b)
+	var saved bytes.Buffer
+	if err := c.Save(&saved); err != nil {
+		t.Fatal(err)
+	}
+	now = now.Add(time.Hour)
+	if ch := c.Observe(b, m1); len(ch) != 0 {
+		t.Errorf("expired reverse mapping: %v", ch)
+	}
+	if _, changed := c.ObserveCert(a, "new"); changed {
+		t.Error("expired certificate compared")
+	}
+	if !c.FirstMissing(b) {
+		t.Error("missing notification still suppressed")
+	}
+	if ch := c.Observe(a, m2); len(ch) != 0 {
+		t.Errorf("expired MAC compared: %v", ch)
+	}
+	now = now.Add(time.Hour)
+	if _, ok := c.MAC(a); ok {
+		t.Error("expired MAC returned")
+	}
+	if n := c.Len(); n != 0 {
+		t.Errorf("%d expired entries", n)
+	}
+	if err := c.Load(&saved); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.ips) != 0 || len(c.macs) != 0 {
+		t.Error("restored expired baseline")
+	}
+}

@@ -152,7 +152,8 @@ func (h csHost) ReplyCause(a *asdu.ASDU, c asdu.Cause) {
 
 // clientCyber is the security state of a Client.
 type clientCyber struct {
-	em secevent.Emitter
+	sessionID atomic.Uint64
+	em        secevent.Emitter
 }
 
 // SetCyberEventSink sets where the client delivers security events; nil turns
@@ -193,6 +194,9 @@ func (sf *Client) emit(e secevent.Event) {
 				e.Peer.LocalAddr = a
 			}
 		}
+	}
+	if e.SessionID == 0 {
+		e.SessionID = sf.cyber.sessionID.Load()
 	}
 	sf.cyber.em.Emit(e)
 }

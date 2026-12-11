@@ -160,6 +160,7 @@ func NewClient(handler ClientHandlerInterface, o *ClientOption) *Client {
 		onConnectError:   func(*Client, error) {},
 	}
 	client.Clog.LogMode(true) // Enable logging by default
+	client.cyber.sessionID.Store(secevent.NextSessionID())
 	client.cyber.em.Protocol, client.cyber.em.Role = "iec101", "client"
 	return client
 }
@@ -196,11 +197,11 @@ func (sf *Client) SetConnectErrorHandler(f func(c *Client, err error)) *Client {
 // Start initiates the connection process in the background.
 func (sf *Client) Start() error {
 	sf.rwMux.Lock()
-	if sf.connStatus != statusInitial {
+	if atomic.LoadUint32(&sf.connStatus) != statusInitial {
 		sf.rwMux.Unlock()
 		return errors.New("client already started or starting")
 	}
-	sf.connStatus = statusConnecting // Mark as starting
+	sf.setConnectStatus(statusConnecting) // Mark as starting
 	sf.ctx, sf.cancel = context.WithCancel(context.Background())
 	sf.rwMux.Unlock()
 
@@ -215,6 +216,7 @@ func (sf *Client) connectionManager() {
 	transporter.SetBusyHandler(sf.reportBusy)
 	defer func() {
 		_ = transporter.Close()
+		sf.cyber.em.Close()
 		sf.setConnectStatus(statusInitial)
 		sf.Debug("Connection manager stopped")
 	}()
@@ -249,7 +251,10 @@ func (sf *Client) connectionManager() {
 		}
 
 		sf.Debug("%s connected successfully", desc)
+		sf.rwMux.Lock()
+		sf.cyber.sessionID.Store(secevent.NextSessionID())
 		sf.port = conn
+		sf.rwMux.Unlock()
 		sf.setConnectStatus(statusConnected)
 
 		// Create a context for this specific connection attempt
@@ -261,7 +266,9 @@ func (sf *Client) connectionManager() {
 		// Cleanup after runProtocol returns (due to error or context cancellation)
 		sf.setConnectStatus(statusDisconnected)
 		_ = sf.port.Close() // Ensure port is closed
+		sf.rwMux.Lock()
 		sf.port = nil
+		sf.rwMux.Unlock()
 		sf.connCancel() // Cancel connection-specific context
 
 		if connectionErr != nil {
@@ -947,6 +954,9 @@ func (sf *Client) IsLinkActive() bool {
 
 // Close disconnects the client and stops all background goroutines.
 func (sf *Client) Close() error {
+	if atomic.LoadUint32(&sf.connStatus) == statusInitial {
+		sf.cyber.em.Close()
+	}
 	sf.rwMux.Lock()
 	if sf.cancel == nil { // Already closed or never started
 		sf.rwMux.Unlock()
@@ -1483,14 +1493,16 @@ func (sf *Client) Params() *asdu.Params {
 	return &sf.option.params
 }
 
-// UnderlyingConn is required by the asdu.Connect interface. A serial port is
-// not a net.Conn, so this returns nil; use Port to access the serial port.
+// UnderlyingConn returns the current TCP connection, or nil for serial links.
 func (sf *Client) UnderlyingConn() net.Conn {
-	return nil
+	conn, _ := sf.Port().(net.Conn)
+	return conn
 }
 
-// Port returns the underlying serial port (nil when disconnected).
+// Port returns the current transport, or nil when disconnected.
 func (sf *Client) Port() io.ReadWriteCloser {
+	sf.rwMux.RLock()
+	defer sf.rwMux.RUnlock()
 	return sf.port
 }
 
