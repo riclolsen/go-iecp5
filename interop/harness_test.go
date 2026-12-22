@@ -167,20 +167,3 @@ func startRefServer(t *testing.T, adapter string, extra ...string) *refServer {
 	}
 	return s
 }
-
-// serverEvents returns the JSON Lines the reference server printed so far.
-func (s *refServer) events(t *testing.T) []map[string]any {
-	t.Helper()
-	out, err := docker(context.Background(), "logs", s.name)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var evs []map[string]any
-	for _, l := range strings.Split(out, "\n") {
-		var m map[string]any
-		if json.Unmarshal([]byte(l), &m) == nil {
-			evs = append(evs, m)
-		}
-	}
-	return evs
-}

@@ -143,10 +143,11 @@ func startServer(t *testing.T, h ServerHandlerInterface, cfg Config, port io.Rea
 	srv.fcbExpected = true
 	srv.primNextInit = time.Now()
 	srv.connCtx, srv.connCancel = context.WithCancel(context.Background())
-	srv.wg.Add(3)
+	srv.wg.Add(4)
 	go srv.frameRecvLoop()
 	go srv.frameSendLoop()
 	go srv.handlerLoop()
+	go srv.asduLoop()
 	return srv, func() {
 		srv.connCancel()
 		_ = port.Close()

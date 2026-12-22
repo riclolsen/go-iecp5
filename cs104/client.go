@@ -8,11 +8,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"math/rand"
 	"net"
 	"os"
-	"strings"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -204,6 +203,9 @@ func (sf *Client) running(ctx context.Context) {
 		sf.run(ctx)
 
 		sf.Debug("disconnected server %+v", sf.option.server)
+		if !sf.option.autoReconnect {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return
@@ -270,19 +272,9 @@ func (sf *Client) sendLoop() {
 					return
 				}
 				if err != nil {
-					// See: https://github.com/golang/go/issues/4373
-					if err != io.EOF && err != io.ErrClosedPipe ||
-						strings.Contains(err.Error(), "use of closed network connection") {
-						sf.Error("sendRaw failed, %v", err)
-						sf.noteEnd(fmt.Sprintf("send failed: %v", err))
-						return
-					}
-					if e, ok := err.(net.Error); !ok || !e.Temporary() {
-						sf.Error("sendRaw failed, %v", err)
-						sf.noteEnd(fmt.Sprintf("send failed: %v", err))
-						return
-					}
-					// temporary error may be recoverable
+					sf.Error("sendRaw failed, %v", err)
+					sf.noteEnd(fmt.Sprintf("send failed: %v", err))
+					return
 				}
 				wrCnt += byteCount
 			}
@@ -355,21 +347,19 @@ func (sf *Client) run(ctx context.Context) {
 	sf.onConnect(sf)
 	for {
 		// "k" is the maximum number of outstanding (unacknowledged) I-frames,
-		// so stop handing out new ones once the count reaches k.
+		// so stop handing out new ones once the count reaches k. A nil
+		// channel never delivers.
+		var toSend <-chan []byte
 		if atomic.LoadUint32(&sf.isActive) == active && seqNoCount(sf.ackNoSend, sf.seqNoSend) < sf.option.config.SendUnAckLimitK {
-			select {
-			case o := <-sf.sendASDU:
-				sendIFrame(o)
-				idleTimeout3Sine = time.Now()
-				continue
-			case <-sf.ctx.Done():
-				return
-			default: // make no block
-			}
+			toSend = sf.sendASDU
 		}
 		select {
 		case <-sf.ctx.Done():
 			return
+		case o := <-toSend:
+			sendIFrame(o)
+			idleTimeout3Sine = time.Now()
+
 		case now := <-checkTicker.C:
 			// check all timeouts
 			if now.Sub(testFrAliveSendSince) >= sf.option.config.SendUnAckTimeout1 ||
@@ -635,7 +625,7 @@ func (sf *Client) IsActive() bool {
 func (sf *Client) clientHandler(asduPack *asdu.ASDU) error {
 	defer func() {
 		if err := recover(); err != nil {
-			sf.Critical("client handler %+v", err)
+			sf.Always("client handler panic: %+v\n%s", err, debug.Stack())
 		}
 	}()
 

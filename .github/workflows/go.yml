@@ -15,6 +15,40 @@ env:
   GOPROXY: "https://proxy.golang.org"
 
 jobs:
+  lint:
+    name: Static analysis and fuzz smoke test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out code
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@2026.2.2 ./...
+
+      - name: Known vulnerabilities
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+      # The explorer is a module of its own, so ./... above does not reach it.
+      - name: Explorer tests
+        working-directory: _examples/cs104_explorer
+        run: go test ./...
+
+      - name: Fuzz the decoders briefly
+        run: |
+          go test ./asdu -run '^$' -fuzz '^FuzzUnmarshalBinary$' -fuzztime 20s
+          go test ./asdu -run '^$' -fuzz '^FuzzValidateRequest$' -fuzztime 20s
+          go test ./cs101 -run '^$' -fuzz '^FuzzParseFrame$' -fuzztime 20s
+          go test ./cs103 -run '^$' -fuzz '^FuzzUnmarshalBinary$' -fuzztime 20s
+          go test ./cs104 -run '^$' -fuzz '^FuzzParseAPDU$' -fuzztime 20s
+
   build:
     name: Test on ${{ matrix.os }}
     runs-on: ${{ matrix.os }}

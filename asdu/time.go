@@ -19,11 +19,17 @@ import (
 // | RES4(D7)            Year(D6--D0)    | Year = 0-99
 
 // CP56Time2a time to CP56Time2a
+//
+// The zero time, and a time outside the years 2000 to 2099 that the format
+// can carry, is encoded with the IV (invalid) bit set and nothing else.
 func CP56Time2a(t time.Time, loc *time.Location) []byte {
 	if loc == nil {
 		loc = time.UTC
 	}
 	ts := t.In(loc)
+	if t.IsZero() || ts.Year() < 2000 || ts.Year() > 2099 {
+		return []byte{0, 0, 0x80, 0, 0, 0, 0}
+	}
 	msec := ts.Nanosecond()/int(time.Millisecond) + ts.Second()*1000
 	// IEC 60870-5-4 day of week: 1 = Monday .. 7 = Sunday (0 = not used).
 	// Go's Weekday has Sunday = 0, so map it to 7.
@@ -132,7 +138,11 @@ func ParseCP56Time2a(bytes []byte, loc *time.Location) time.Time {
 
 // CP24Time2a time to CP56Time2a 3 octets binary time, UTC is recommended for all time scales
 // See companion standard 101, subclass 7.2.6.19.
+// The zero time is encoded with the IV (invalid) bit set.
 func CP24Time2a(t time.Time, loc *time.Location) []byte {
+	if t.IsZero() {
+		return []byte{0, 0, 0x80}
+	}
 	if loc == nil {
 		loc = time.UTC
 	}

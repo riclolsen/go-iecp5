@@ -79,6 +79,11 @@ section, accumulates its segments, verifies the section checksum,
 acknowledges it, and finally acknowledges the file and delivers it to the
 file handler (and to the `Store`, when one was given).
 
+If the outstation refuses the request, `Handle` returns `ErrFileNotFound` or
+`ErrRefused` and the receiver is ready for the next one. A requested
+directory is delivered to the handler once, complete, when the entry flagged
+as the last one arrives.
+
 When the outstation announces a file on its own (`Sender.Offer` →
 `F_FR_NA_1`), the receiver selects it automatically. Turn that off with
 `SetAutoAccept(false)` to decide per file.
@@ -100,7 +105,13 @@ selected file into sections of at most `SetSectionSize` octets (default
 `DefaultSectionSize` = 4096), and each section into segments that fit one
 ASDU (`asdu.Params.MaxSegmentSize()`, 236 octets with the 104 standard
 parameters). A section rejected by the master — a checksum mismatch — is
-served again.
+served again. A file that would need more than 255 sections, the most the
+protocol can number, gets larger sections than configured; a file over
+16 MiB − 1 cannot be described at all and is refused with `ErrFileTooLarge`.
+A directory too long for one ASDU is sent as several.
+
+**Deleting is off by default.** A delete request is answered with a negative
+acknowledge (`ErrDeleteDisabled`) unless you call `SetAllowDelete(true)`.
 
 ## The Store
 
@@ -150,11 +161,12 @@ is the integrity check of the procedure and it is enforced.
 ## Throughput
 
 A transfer is round-trip heavy: roughly four master↔outstation turnarounds
-per section, plus the segments themselves. Over cs104 each turnaround
-currently costs up to one 100 ms scheduler tick (see the note in
-[cs104.md](cs104.md#throughput-of-requestresponse-patterns)), so large files
-are latency bound rather than bandwidth bound. Larger sections mean fewer
-turnarounds, at the cost of retransmitting more data when a checksum fails.
+per section, plus the segments themselves, so large files are latency bound
+on a slow link. Larger sections mean fewer turnarounds, at the cost of
+retransmitting more data when a checksum fails.
+
+A section may hold more segments than the connection's send buffer. The
+sender then waits for room, giving up after 30 s without any.
 
 ## Limits and non-goals
 

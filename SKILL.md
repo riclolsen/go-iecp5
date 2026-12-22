@@ -423,7 +423,8 @@ Rules:
   through `cs104.Waiting`.
 - Always give `Waiting` a context deadline: a master that stopped
   acknowledging must not block a handler for ever.
-- To broadcast to every connected master use `srv.SendWait(ctx, a)`, not a
+- To broadcast to every master with data transfer started (a standby that has
+  not sent STARTDT is skipped) use `srv.SendWait(ctx, a)`, not a
   retry loop around `srv.Send` — a retry would duplicate to the sessions that
   already accepted it.
 - On the receive side the library blocks rather than drops, so back-pressure

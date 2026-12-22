@@ -14,6 +14,7 @@ import (
 	"github.com/riclolsen/go-iecp5/asdu"
 	"github.com/riclolsen/go-iecp5/internal/peerinfo"
 	"github.com/riclolsen/go-iecp5/internal/secasdu"
+	"github.com/riclolsen/go-iecp5/internal/tlsclass"
 	"github.com/riclolsen/go-iecp5/secevent"
 )
 
@@ -203,5 +204,30 @@ func busyEvent(a net.Addr) secevent.Event {
 }
 
 func (sf *Server) reportBusy(a net.Addr) { sf.emit(busyEvent(a)) }
+
+func (sf *Server) reportHandshake(a net.Addr, err error) {
+	sf.Warn("TLS handshake with %s failed: %v", addrOf(a), err)
+	sf.emit(HandshakeEvent("IEC 101", a, err))
+}
+
+func (sf *Client) reportHandshake(a net.Addr, err error) {
+	sf.Warn("TLS handshake with %s failed: %v", addrOf(a), err)
+	sf.emit(HandshakeEvent("IEC 101", a, err))
+}
+
+// HandshakeEvent describes a failed TLS handshake on an FT1.2 over TCP
+// transport; protocol names what the connection was to carry. It is used by
+// the cs101 and cs103 endpoints.
+func HandshakeEvent(protocol string, a net.Addr, err error) secevent.Event {
+	c, _ := tlsclass.Classify(err, true, tlsclass.Protocol{Name: protocol,
+		Starts: func(b byte) bool { return b == StartFixed || b == StartVariable }})
+	e := c.Event
+	e.Peer.Network = "tcp"
+	e.Peer.TLS = c.TLS
+	if ap, perr := netip.ParseAddrPort(addrOf(a)); perr == nil {
+		e.Peer.RemoteAddr = ap
+	}
+	return e
+}
 
 func (sf *Client) reportBusy(a net.Addr) { sf.emit(busyEvent(a)) }

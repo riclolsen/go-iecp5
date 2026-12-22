@@ -54,12 +54,17 @@ type TCPConfig struct {
 	// Address is "host:port" to dial (TransportTCPClient) or the listen
 	// address (TransportTCPServer, e.g. ":2400").
 	Address string
-	// ConnectTimeout bounds dialing and the TLS handshake
-	// (TransportTCPClient). Default 30 s.
+	// ConnectTimeout bounds dialing (TransportTCPClient) and the TLS
+	// handshake (both TCP transports). Default 30 s.
 	ConnectTimeout time.Duration
-	// TLSConfig enables TLS on the TCP transport when non-nil.
+	// TLSConfig enables TLS on the TCP transport when non-nil. A client with
+	// no ServerName and verification enabled verifies the host part of
+	// Address.
 	TLSConfig *tls.Config
 }
+
+// maxHandshakes bounds the TLS handshakes a TCP server runs at once.
+const maxHandshakes = 8
 
 // Transporter opens byte-stream connections for a configured transport.
 // It is used by the cs101 and cs103 endpoints; with TransportTCPServer it
@@ -75,6 +80,7 @@ type Transporter struct {
 	acc      *tcpAcceptor
 	busy     atomic.Bool
 	onBusy   func(net.Addr)
+	onHSErr  func(net.Addr, error)
 }
 
 // tcpAcceptor owns the listener's Accept loop. One connection is served at a
@@ -86,6 +92,11 @@ type tcpAcceptor struct {
 	conns chan net.Conn
 	done  chan struct{}
 	err   error
+
+	// ctx ends the handshakes still running when the transporter closes.
+	ctx        context.Context
+	cancel     context.CancelFunc
+	handshakes chan struct{}
 }
 
 // busyConn marks the Transporter free again when the connection closes.
@@ -96,20 +107,8 @@ type busyConn struct {
 	state atomic.Pointer[tls.ConnectionState]
 }
 
-func (c *busyConn) Read(p []byte) (int, error) {
-	n, err := c.Conn.Read(p)
-	if n > 0 && c.state.Load() == nil {
-		// Data has arrived, so the handshake is over and this cannot block.
-		if tc, ok := c.Conn.(*tls.Conn); ok {
-			cs := tc.ConnectionState()
-			c.state.Store(&cs)
-		}
-	}
-	return n, err
-}
-
-// TLSState returns the TLS state once the handshake is done. It never blocks,
-// unlike tls.Conn.ConnectionState during a handshake.
+// TLSState returns the TLS state of a TLS connection; the handshake is done
+// before Open hands the connection out.
 func (c *busyConn) TLSState() (tls.ConnectionState, bool) {
 	if cs := c.state.Load(); cs != nil {
 		return *cs, true
@@ -129,6 +128,14 @@ func (c *busyConn) Close() error {
 func (tr *Transporter) SetBusyHandler(f func(net.Addr)) {
 	tr.mu.Lock()
 	tr.onBusy = f
+	tr.mu.Unlock()
+}
+
+// SetHandshakeErrorHandler sets a function called for every incoming
+// connection whose TLS handshake fails (TCP server transport only).
+func (tr *Transporter) SetHandshakeErrorHandler(f func(net.Addr, error)) {
+	tr.mu.Lock()
+	tr.onHSErr = f
 	tr.mu.Unlock()
 }
 
@@ -153,7 +160,7 @@ func (tr *Transporter) Open(ctx context.Context) (io.ReadWriteCloser, string, er
 			return nil, "", err
 		}
 		if tr.tcp.TLSConfig != nil {
-			tlsConn := tls.Client(conn, tr.tcp.TLSConfig)
+			tlsConn := tls.Client(conn, clientTLSConfig(tr.tcp.TLSConfig, tr.tcp.Address))
 			_ = tlsConn.SetDeadline(time.Now().Add(tr.tcp.ConnectTimeout))
 			if err := tlsConn.HandshakeContext(ctx); err != nil {
 				_ = conn.Close()
@@ -173,6 +180,10 @@ func (tr *Transporter) Open(ctx context.Context) (io.ReadWriteCloser, string, er
 		case conn := <-acc.conns:
 			tr.busy.Store(true)
 			bc := &busyConn{Conn: conn, free: func() { tr.busy.Store(false) }}
+			if tc, ok := conn.(*tls.Conn); ok {
+				cs := tc.ConnectionState()
+				bc.state.Store(&cs)
+			}
 			return bc, fmt.Sprintf("tcp-listen %s (peer %s)", l.Addr(), conn.RemoteAddr()), nil
 		case <-acc.done:
 			if ctx.Err() != nil {
@@ -210,18 +221,18 @@ func (tr *Transporter) getListener(ctx context.Context) (net.Listener, *tcpAccep
 	if tr.listener != nil {
 		return tr.listener, tr.acc, nil
 	}
-	var l net.Listener
-	var err error
-	if tr.tcp.TLSConfig != nil {
-		l, err = tls.Listen("tcp", tr.tcp.Address, tr.tcp.TLSConfig)
-	} else {
-		l, err = net.Listen("tcp", tr.tcp.Address)
+	if c := tr.tcp.TLSConfig; c != nil && len(c.Certificates) == 0 &&
+		c.GetCertificate == nil && c.GetConfigForClient == nil {
+		return nil, nil, errors.New("cs101: TLS server needs Certificates, GetCertificate or GetConfigForClient")
 	}
+	l, err := net.Listen("tcp", tr.tcp.Address)
 	if err != nil {
 		return nil, nil, err
 	}
 	tr.listener = l
-	acc := &tcpAcceptor{conns: make(chan net.Conn, 1), done: make(chan struct{})}
+	acc := &tcpAcceptor{conns: make(chan net.Conn, 1), done: make(chan struct{}),
+		handshakes: make(chan struct{}, maxHandshakes)}
+	acc.ctx, acc.cancel = context.WithCancel(context.Background())
 	tr.acc = acc
 	go tr.acceptLoop(l, acc)
 	if !tr.watched {
@@ -249,21 +260,85 @@ func (tr *Transporter) acceptLoop(l net.Listener, acc *tcpAcceptor) {
 			continue
 		}
 		if tr.busy.Load() {
-			tr.mu.Lock()
-			f := tr.onBusy
-			tr.mu.Unlock()
-			if f != nil {
-				f(conn.RemoteAddr())
-			}
-			_ = conn.Close()
+			tr.turnAway(conn)
 			continue
 		}
+		if tr.tcp.TLSConfig == nil {
+			offer(acc, conn)
+			continue
+		}
+		// Handshake before offering the connection, and off this loop, so that
+		// a peer that stays silent cannot take the single slot.
 		select {
-		case acc.conns <- conn:
+		case acc.handshakes <- struct{}{}:
+			go tr.handshake(acc, conn)
 		default:
-			_ = conn.Close() // one already waiting for Open
+			_ = conn.Close()
 		}
 	}
+}
+
+func (tr *Transporter) handshake(acc *tcpAcceptor, conn net.Conn) {
+	defer func() { <-acc.handshakes }()
+	ctx, cancel := context.WithTimeout(acc.ctx, tr.tcp.ConnectTimeout)
+	defer cancel()
+	tlsConn := tls.Server(conn, tr.tcp.TLSConfig)
+	if err := tlsConn.HandshakeContext(ctx); err != nil {
+		_ = conn.Close()
+		tr.mu.Lock()
+		f := tr.onHSErr
+		tr.mu.Unlock()
+		if f != nil && acc.ctx.Err() == nil {
+			if ctx.Err() != nil {
+				err = ctx.Err()
+			}
+			f(conn.RemoteAddr(), err)
+		}
+		return
+	}
+	if tr.busy.Load() {
+		tr.turnAway(tlsConn)
+		return
+	}
+	offer(acc, tlsConn)
+}
+
+// offer hands conn to Open, or closes it when another is already waiting or
+// the transporter has closed.
+func offer(acc *tcpAcceptor, conn net.Conn) {
+	if acc.ctx.Err() == nil {
+		select {
+		case acc.conns <- conn:
+			return
+		default:
+		}
+	}
+	_ = conn.Close()
+}
+
+func (tr *Transporter) turnAway(conn net.Conn) {
+	tr.mu.Lock()
+	f := tr.onBusy
+	tr.mu.Unlock()
+	if f != nil {
+		f(conn.RemoteAddr())
+	}
+	_ = conn.Close()
+}
+
+// clientTLSConfig fills in the name to verify from the dialled address, as
+// crypto/tls.Dial does.
+func clientTLSConfig(c *tls.Config, address string) *tls.Config {
+	if c.ServerName != "" || c.InsecureSkipVerify {
+		return c
+	}
+	host, _, err := net.SplitHostPort(address)
+	if err != nil {
+		return c
+	}
+	c = c.Clone()
+	c.ServerName = host
+	return c
 }
 
 // Close closes the listener (if any). Connections handed out by Open are
@@ -272,8 +347,14 @@ func (tr *Transporter) Close() error {
 	tr.mu.Lock()
 	defer tr.mu.Unlock()
 	if tr.listener != nil {
+		tr.acc.cancel()
 		err := tr.listener.Close()
 		tr.listener = nil
+		select {
+		case conn := <-tr.acc.conns:
+			_ = conn.Close() // never collected by Open
+		default:
+		}
 		return err
 	}
 	return nil

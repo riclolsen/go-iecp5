@@ -9,6 +9,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -161,7 +163,6 @@ func NewClient(handler ClientHandlerInterface, o *ClientOption) *Client {
 		onConnectError:   func(*Client, error) {},
 		onDeviceActive:   func(*Client, byte) {},
 	}
-	c.Clog.LogMode(true)
 	c.cyber.sessionID.Store(secevent.NextSessionID())
 	c.cyber.em.Protocol, c.cyber.em.Role = "iec103", "client"
 	return c
@@ -224,6 +225,10 @@ func (sf *Client) Start() error {
 func (sf *Client) connectionManager() {
 	sf.Debug("Connection manager started")
 	transporter := cs101.NewTransporter(sf.option.config.Transport, sf.option.config.Serial, sf.option.config.TCP)
+	transporter.SetHandshakeErrorHandler(func(a net.Addr, err error) {
+		sf.Warn("TLS handshake failed: %v", err)
+		sf.emit(cs101.HandshakeEvent("IEC 103", a, err))
+	})
 	defer func() {
 		_ = transporter.Close()
 		sf.cyber.em.Close()
@@ -802,7 +807,7 @@ func (sf *Client) callHandler(a *ASDU) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic recovered in handler: %v", r)
-			sf.Critical("%v", err)
+			sf.Always("%v\n%s", err, debug.Stack())
 		}
 	}()
 
@@ -1013,6 +1018,11 @@ func (sf *Client) Send(a *ASDU) error {
 func (sf *Client) SendTo(a *ASDU, addr byte) error {
 	if !sf.IsConnected() {
 		return ErrUseClosedConnection
+	}
+	// Report an ASDU that cannot be encoded to the caller; the protocol loop
+	// could only drop it.
+	if _, err := a.MarshalBinary(); err != nil {
+		return err
 	}
 	sf.sendQueueMutex.Lock()
 	defer sf.sendQueueMutex.Unlock()

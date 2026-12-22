@@ -88,7 +88,8 @@ func main() {
 }
 ```
 
-Push spontaneous data to all connected masters at any time:
+Push spontaneous data at any time to every master that has started data
+transfer:
 
 ```go
 if err := asdu.Single(srv, false,

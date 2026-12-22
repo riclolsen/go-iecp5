@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -159,7 +160,6 @@ func NewClient(handler ClientHandlerInterface, o *ClientOption) *Client {
 		onConnectionLost: func(*Client, error) {},
 		onConnectError:   func(*Client, error) {},
 	}
-	client.Clog.LogMode(true) // Enable logging by default
 	client.cyber.sessionID.Store(secevent.NextSessionID())
 	client.cyber.em.Protocol, client.cyber.em.Role = "iec101", "client"
 	return client
@@ -214,6 +214,7 @@ func (sf *Client) connectionManager() {
 	sf.Debug("Connection manager started")
 	transporter := NewTransporter(sf.option.config.Transport, sf.option.config.Serial, sf.option.config.TCP)
 	transporter.SetBusyHandler(sf.reportBusy)
+	transporter.SetHandshakeErrorHandler(sf.reportHandshake)
 	defer func() {
 		_ = transporter.Close()
 		sf.cyber.em.Close()
@@ -882,7 +883,7 @@ func (sf *Client) callHandler(asduPack *asdu.ASDU) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic recovered in handler: %v", r)
-			sf.Critical("%v", err) // Log critical error on panic
+			sf.Always("%v\n%s", err, debug.Stack())
 		}
 	}()
 
@@ -1171,6 +1172,13 @@ func (sf *Client) SendTo(a *asdu.ASDU, linkAddr uint16) error {
 	if !sf.IsConnected() { // Basic connection check
 		return ErrUseClosedConnection
 	}
+	// Encode now so that the caller learns of an ASDU that cannot be sent
+	// (address out of range, bad cause, oversized) instead of it being
+	// dropped later by the protocol loop. The clone is what gets queued.
+	a = a.Clone()
+	if _, err := a.MarshalBinary(); err != nil {
+		return err
+	}
 
 	sf.sendQueueMutex.Lock()
 	defer sf.sendQueueMutex.Unlock()
@@ -1236,263 +1244,37 @@ func (sf *Client) trySendNextFromQueue() bool {
 
 // InterrogationCmd sends a C_IC_NA_1 ASDU.
 func (sf *Client) InterrogationCmd(coa asdu.CauseOfTransmission, ca asdu.CommonAddr, qoi asdu.QualifierOfInterrogation) error {
-	a := asdu.NewEmptyASDU(&sf.option.params) // Create empty ASDU first
-	a.Identifier = asdu.Identifier{           // Set identifier
-		Type:       asdu.C_IC_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1}, // Single object
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA + QOI
-	ioaBytes := encodeIOA(0, &sf.option.params) // IOA=0 for station interrogation
-	qoiByte := byte(qoi)
-	infoBytes := append(ioaBytes, qoiByte)
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for InterrogationCmd: %w", err)
-	}
-
-	// Unmarshal into the ASDU struct to populate internal fields correctly
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for InterrogationCmd: %w", err)
-	}
-
-	return sf.Send(a)
+	return asdu.InterrogationCmd(sf, coa, ca, qoi)
 }
 
 // CounterInterrogationCmd sends a C_CI_NA_1 ASDU.
 func (sf *Client) CounterInterrogationCmd(coa asdu.CauseOfTransmission, ca asdu.CommonAddr, qcc asdu.QualifierCountCall) error {
-	a := asdu.NewEmptyASDU(&sf.option.params) // Create empty ASDU first
-	a.Identifier = asdu.Identifier{           // Set identifier
-		Type:       asdu.C_CI_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1},
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA + QCC
-	ioaBytes := encodeIOA(0, &sf.option.params) // IOA=0 for counter interrogation
-	qccByte := qcc.Value()
-	infoBytes := append(ioaBytes, qccByte)
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for CounterInterrogationCmd: %w", err)
-	}
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for CounterInterrogationCmd: %w", err)
-	}
-
-	return sf.Send(a)
+	return asdu.CounterInterrogationCmd(sf, coa, ca, qcc)
 }
 
 // ReadCmd sends a C_RD_NA_1 ASDU.
 func (sf *Client) ReadCmd(coa asdu.CauseOfTransmission, ca asdu.CommonAddr, ioa asdu.InfoObjAddr) error {
-	a := asdu.NewEmptyASDU(&sf.option.params)
-	a.Identifier = asdu.Identifier{
-		Type:       asdu.C_RD_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1},
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA only
-	ioaBytes := encodeIOA(ioa, &sf.option.params) // Specific IOA
-	infoBytes := ioaBytes                         // No element data for ReadCmd
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for ReadCmd: %w", err)
-	}
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for ReadCmd: %w", err)
-	}
-
-	return sf.Send(a)
+	return asdu.ReadCmd(sf, coa, ca, ioa)
 }
 
 // ClockSynchronizationCmd sends a C_CS_NA_1 ASDU.
 func (sf *Client) ClockSynchronizationCmd(coa asdu.CauseOfTransmission, ca asdu.CommonAddr, t time.Time) error {
-	a := asdu.NewEmptyASDU(&sf.option.params)
-	a.Identifier = asdu.Identifier{
-		Type:       asdu.C_CS_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1},
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA + CP56Time2a
-	ioaBytes := encodeIOA(0, &sf.option.params) // IOA=0 for clock sync
-	timeBytes := asdu.CP56Time2a(t, sf.option.params.InfoObjTimeZone)
-	infoBytes := append(ioaBytes, timeBytes...)
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for ClockSynchronizationCmd: %w", err)
-	}
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for ClockSynchronizationCmd: %w", err)
-	}
-
-	return sf.Send(a)
+	return asdu.ClockSynchronizationCmd(sf, coa, ca, t)
 }
 
 // ResetProcessCmd sends a C_RP_NA_1 ASDU.
 func (sf *Client) ResetProcessCmd(coa asdu.CauseOfTransmission, ca asdu.CommonAddr, qrp asdu.QualifierOfResetProcessCmd) error {
-	a := asdu.NewEmptyASDU(&sf.option.params)
-	a.Identifier = asdu.Identifier{
-		Type:       asdu.C_RP_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1},
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA + QRP
-	ioaBytes := encodeIOA(0, &sf.option.params) // IOA=0 for reset process
-	qrpByte := byte(qrp)
-	infoBytes := append(ioaBytes, qrpByte)
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for ResetProcessCmd: %w", err)
-	}
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for ResetProcessCmd: %w", err)
-	}
-
-	return sf.Send(a)
+	return asdu.ResetProcessCmd(sf, coa, ca, qrp)
 }
 
 // DelayAcquireCommand sends a C_CD_NA_1 ASDU.
 func (sf *Client) DelayAcquireCommand(coa asdu.CauseOfTransmission, ca asdu.CommonAddr, msec uint16) error {
-	a := asdu.NewEmptyASDU(&sf.option.params)
-	a.Identifier = asdu.Identifier{
-		Type:       asdu.C_CD_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1},
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA + BinaryTime2a (CP16Time2a)
-	ioaBytes := encodeIOA(0, &sf.option.params) // IOA=0 for delay acquisition
-	timeBytes := asdu.CP16Time2a(msec)
-	infoBytes := append(ioaBytes, timeBytes...)
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for DelayAcquireCommand: %w", err)
-	}
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for DelayAcquireCommand: %w", err)
-	}
-
-	return sf.Send(a)
+	return asdu.DelayAcquireCommand(sf, coa, ca, msec)
 }
 
 // TestCommand sends a C_TS_NA_1 ASDU.
 func (sf *Client) TestCommand(coa asdu.CauseOfTransmission, ca asdu.CommonAddr) error {
-	a := asdu.NewEmptyASDU(&sf.option.params)
-	a.Identifier = asdu.Identifier{
-		Type:       asdu.C_TS_NA_1,
-		Variable:   asdu.VariableStruct{Number: 1},
-		Coa:        coa,
-		CommonAddr: ca,
-	}
-
-	// Manually construct the info object bytes: IOA + Test Pattern
-	ioaBytes := encodeIOA(0, &sf.option.params) // IOA=0 for test command
-	testPattern := []byte{0xAA, 0x55}           // Standard test pattern (FBP 0x55AA little endian)
-	infoBytes := append(ioaBytes, testPattern...)
-
-	// Construct the full raw ASDU bytes
-	rawASDU, err := buildRawASDU(a.Identifier, infoBytes, &sf.option.params)
-	if err != nil {
-		return fmt.Errorf("failed to build raw ASDU for TestCommand: %w", err)
-	}
-	if err := a.UnmarshalBinary(rawASDU); err != nil {
-		return fmt.Errorf("failed to unmarshal locally built ASDU for TestCommand: %w", err)
-	}
-
-	return sf.Send(a)
-}
-
-// --- Helper Functions ---
-
-// encodeIOA encodes the Information Object Address based on configured size.
-func encodeIOA(ioa asdu.InfoObjAddr, params *asdu.Params) []byte {
-	buf := make([]byte, params.InfoObjAddrSize)
-	switch params.InfoObjAddrSize {
-	case 1:
-		buf[0] = byte(ioa)
-	case 2:
-		binary.LittleEndian.PutUint16(buf, uint16(ioa))
-	case 3:
-		buf[0] = byte(ioa)
-		buf[1] = byte(ioa >> 8)
-		buf[2] = byte(ioa >> 16)
-	}
-	return buf
-}
-
-// buildRawASDU constructs the full byte slice for an ASDU.
-func buildRawASDU(identifier asdu.Identifier, infoBytes []byte, params *asdu.Params) ([]byte, error) {
-	headerSize := params.IdentifierSize()
-	totalSize := headerSize + len(infoBytes)
-	if totalSize > asdu.ASDUSizeMax {
-		return nil, errors.New("ASDU size exceeds maximum")
-	}
-
-	raw := make([]byte, totalSize)
-
-	// Manually encode the identifier based on asdu.MarshalBinary logic
-	raw[0] = byte(identifier.Type)
-	raw[1] = identifier.Variable.Value()
-	raw[2] = identifier.Coa.Value()
-	offset := 3
-	if params.CauseSize == 2 {
-		if offset >= headerSize {
-			return nil, errors.New("header size mismatch calculation (cause)")
-		}
-		raw[offset] = byte(identifier.OrigAddr)
-		offset++
-	}
-	if params.CommonAddrSize == 1 {
-		if offset >= headerSize {
-			return nil, errors.New("header size mismatch calculation (common addr 1)")
-		}
-		if identifier.CommonAddr == asdu.GlobalCommonAddr {
-			raw[offset] = 255
-		} else {
-			raw[offset] = byte(identifier.CommonAddr)
-		}
-		offset++
-	} else { // 2
-		if offset+1 >= headerSize {
-			return nil, errors.New("header size mismatch calculation (common addr 2)")
-		}
-		raw[offset] = byte(identifier.CommonAddr)
-		offset++
-		raw[offset] = byte(identifier.CommonAddr >> 8)
-		offset++
-	}
-
-	// Check if manually calculated offset matches expected header size
-	if offset != headerSize {
-		return nil, fmt.Errorf("internal error: calculated header offset %d does not match expected size %d", offset, headerSize)
-	}
-
-	// Append the information object bytes
-	copy(raw[headerSize:], infoBytes)
-
-	return raw, nil
+	return asdu.TestCommand(sf, coa, ca)
 }
 
 // --- Interface Implementations ---

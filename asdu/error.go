@@ -31,6 +31,11 @@ var (
 	ErrTrailingOctets  = errors.New("asdu: information objects longer than the variable structure qualifier accounts for")
 	ErrInroGroupNumFit = errors.New("asdu: interrogation group number exceeds 16")
 
+	// ErrBufferFull is what a Connect reports when it has no room to queue
+	// an ASDU for now; sending again later can succeed. The buffer and queue
+	// errors of the endpoint packages match it with errors.Is.
+	ErrBufferFull = errors.New("buffer is full")
+
 	// ErrTypeIDZero reports type identification 0, which no range of the
 	// standard defines — not the compatible range, not the private one.
 	ErrTypeIDZero = errors.New("asdu: type identification 0 is not defined")

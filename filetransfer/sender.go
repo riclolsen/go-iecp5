@@ -24,6 +24,7 @@ type Sender struct {
 	mu          sync.Mutex
 	store       Store
 	sectionSize int
+	allowDelete bool
 
 	// active transfer state
 	active   bool
@@ -48,6 +49,16 @@ func (sf *Sender) SetSectionSize(n int) *Sender {
 	if n > 0 {
 		sf.sectionSize = n
 	}
+	sf.mu.Unlock()
+	return sf
+}
+
+// SetAllowDelete lets the controlling station delete files from the store
+// ([F_SC_NA_1] with SCQ = delete file). It is off by default: a delete
+// request is answered with a negative acknowledge and ErrDeleteDisabled.
+func (sf *Sender) SetAllowDelete(allow bool) *Sender {
+	sf.mu.Lock()
+	sf.allowDelete = allow
 	sf.mu.Unlock()
 	return sf
 }
@@ -83,6 +94,9 @@ func (sf *Sender) Offer(c asdu.Connect, ca asdu.CommonAddr, ioa asdu.InfoObjAddr
 	if err != nil {
 		return err
 	}
+	if len(data) > asdu.LengthOfFileMax {
+		return ErrFileTooLarge
+	}
 	return asdu.FileReady(c, asdu.CauseOfTransmission{Cause: asdu.FileTransfer}, ca,
 		asdu.FileReadyInfo{
 			Ioa:          ioa,
@@ -107,7 +121,7 @@ func (sf *Sender) Handle(c asdu.Connect, a *asdu.ASDU) (bool, error) {
 	// Actions run outside the lock so that a synchronous transport cannot
 	// re-enter this state machine while it is locked.
 	for _, act := range actions {
-		if sendErr := act(c); sendErr != nil {
+		if sendErr := act(patientConn{c}); sendErr != nil {
 			sf.Abort()
 			return true, sendErr
 		}
@@ -195,6 +209,9 @@ func (sf *Sender) onCallOrSelect(c asdu.Connect, a *asdu.ASDU) ([]action, error)
 		return nil, nil
 
 	case asdu.SCQDeleteFile:
+		if !sf.allowDelete {
+			return sf.negAckFileActions(ca, req, asdu.FileErrUnexpectedService), ErrDeleteDisabled
+		}
 		err := sf.store.Delete(req.Ioa, req.Nof)
 		if err != nil {
 			return sf.negAckFileActions(ca, req, asdu.FileErrUnexpectedNameOfFile), err
@@ -245,9 +262,18 @@ func (sf *Sender) load(ca asdu.CommonAddr, req asdu.CallOrSelectFileInfo) error 
 	if err != nil {
 		return err
 	}
+	if len(data) > asdu.LengthOfFileMax {
+		return ErrFileTooLarge
+	}
 	sf.active = true
 	sf.ca, sf.ioa, sf.nof = ca, req.Ioa, req.Nof
-	sf.sections = splitSections(data, sf.sectionSize)
+	// Larger sections than configured when the file would otherwise need more
+	// of them than can be numbered.
+	size := sf.sectionSize
+	if min := (len(data) + maxSections - 1) / maxSections; size < min {
+		size = min
+	}
+	sf.sections = splitSections(data, size)
 	sf.cur = 0
 	return nil
 }
@@ -280,8 +306,21 @@ func (sf *Sender) directoryActions(ca asdu.CommonAddr) ([]action, error) {
 		// stay silent rather than sending a malformed one.
 		return nil, nil
 	}
+	// One action per ASDU, so that a retry never repeats entries already
+	// sent. Only the final entry carries the last-file flag.
 	return []action{func(c asdu.Connect) error {
-		return asdu.FileDirectory(c, asdu.CauseOfTransmission{Cause: asdu.Request}, ca, infos...)
+		params := c.Params()
+		// 13 octets per entry besides the address: name, length, status, time.
+		per := (asdu.ASDUSizeMax - params.IdentifierSize()) / (params.InfoObjAddrSize + 13)
+		per = min(max(per, 1), 127)
+		for rest := infos; len(rest) > 0; {
+			n := min(per, len(rest))
+			if err := asdu.FileDirectory(c, asdu.CauseOfTransmission{Cause: asdu.Request}, ca, rest[:n]...); err != nil {
+				return err
+			}
+			rest = rest[n:]
+		}
+		return nil
 	}}, nil
 }
 

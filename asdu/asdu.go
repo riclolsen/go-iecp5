@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"math/bits"
 	"strings"
 	"time"
@@ -737,7 +738,9 @@ func (sf *ASDU) FixInfoObjSize() error {
 	}
 
 	switch {
-	case size == 0:
+	// A sequence of no elements would still have its address, so the size
+	// alone does not show it.
+	case sf.Variable.Number == 0:
 		return ErrInfoObjIndexFit
 	case size > len(sf.InfoObj):
 		return io.EOF
@@ -752,7 +755,22 @@ func (sf *ASDU) FixInfoObjSize() error {
 	return nil
 }
 
+// jsonFloat returns f, or its name when JSON has no number for it.
+func jsonFloat(f float32) interface{} {
+	switch v := float64(f); {
+	case math.IsNaN(v):
+		return "NaN"
+	case math.IsInf(v, 1):
+		return "Infinity"
+	case math.IsInf(v, -1):
+		return "-Infinity"
+	}
+	return f
+}
+
 // MarshalJSON encodes ASDU into a JSON object with a dynamic "value" field.
+// A short floating point value that is not a number, which a station can send
+// but JSON cannot hold, is the string "NaN", "Infinity" or "-Infinity".
 /*
 TypeScript types for the JSON produced by ASDU.MarshalJSON()
 
@@ -830,8 +848,10 @@ type M_ME_Scaled = ASDUBase & {
 
 type M_ME_Float = ASDUBase & {
   type: "M_ME_NC_1" | "M_ME_TC_1" | "M_ME_TF_1";
-  value: Array<{ ioa: number; value: number; qds: number; } & Timed>;
+  value: Array<{ ioa: number; value: ShortFloat; qds: number; } & Timed>;
 };
+
+type ShortFloat = number | "NaN" | "Infinity" | "-Infinity";
 
 type M_IT = ASDUBase & {
   type: "M_IT_NA_1" | "M_IT_TA_1" | "M_IT_TB_1";
@@ -891,7 +911,7 @@ type C_SE_Scaled = ASDUBase & {
 
 type C_SE_Float = ASDUBase & {
   type: "C_SE_NC_1" | "C_SE_TC_1";
-  value: { ioa: number; value: number; qos: number } & Timed;
+  value: { ioa: number; value: ShortFloat; qos: number } & Timed;
 };
 
 type C_BO = ASDUBase & {
@@ -1021,7 +1041,7 @@ func (sf *ASDU) MarshalJSON() ([]byte, error) {
 	case M_ME_NC_1, M_ME_TC_1, M_ME_TF_1:
 		arr := []map[string]interface{}{}
 		for _, it := range sf.GetMeasuredValueFloat() {
-			m := map[string]interface{}{"ioa": uint(it.Ioa), "value": it.Value, "qds": byte(it.Qds)}
+			m := map[string]interface{}{"ioa": uint(it.Ioa), "value": jsonFloat(it.Value), "qds": byte(it.Qds)}
 			if !it.Time.IsZero() {
 				m["time"] = ts(it.Time)
 			}
@@ -1092,7 +1112,7 @@ func (sf *ASDU) MarshalJSON() ([]byte, error) {
 		value = map[string]interface{}{"ioa": uint(cmd.Ioa), "value": cmd.Value, "qos": cmd.Qos.Value(), "time": ts(cmd.Time)}
 	case C_SE_NC_1, C_SE_TC_1:
 		cmd := sf.GetSetpointFloatCmd()
-		value = map[string]interface{}{"ioa": uint(cmd.Ioa), "value": cmd.Value, "qos": cmd.Qos.Value(), "time": ts(cmd.Time)}
+		value = map[string]interface{}{"ioa": uint(cmd.Ioa), "value": jsonFloat(cmd.Value), "qos": cmd.Qos.Value(), "time": ts(cmd.Time)}
 	case C_BO_NA_1, C_BO_TA_1:
 		cmd := sf.GetBitsString32Cmd()
 		value = map[string]interface{}{"ioa": uint(cmd.Ioa), "value": cmd.Value, "time": ts(cmd.Time)}

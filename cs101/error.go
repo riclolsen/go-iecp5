@@ -6,14 +6,17 @@ package cs101
 
 import (
 	"errors"
+	"fmt"
+
+	"github.com/riclolsen/go-iecp5/asdu"
 )
 
 // error defined
 var (
 	ErrUseClosedConnection = errors.New("use of closed connection")
-	ErrBufferFulled        = errors.New("buffer is full")
+	ErrBufferFulled        = asdu.ErrBufferFull
 	ErrNotActive           = errors.New("server or client is not active") // Made slightly more generic
-	ErrSendQueueFull       = errors.New("send queue is full")
+	ErrSendQueueFull       = fmt.Errorf("send queue is full: %w", asdu.ErrBufferFull)
 )
 
 // CS101 specific errors
