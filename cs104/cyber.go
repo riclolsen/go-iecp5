@@ -5,19 +5,16 @@
 package cs104
 
 import (
-	"crypto/sha256"
 	"crypto/tls"
-	"encoding/hex"
-	"errors"
 	"fmt"
 	"net"
 	"net/netip"
-	"os"
-	"strings"
 	"time"
 
+	"github.com/riclolsen/go-iecp5/internal/peerinfo"
 	"github.com/riclolsen/go-iecp5/internal/secasdu"
 	"github.com/riclolsen/go-iecp5/internal/secmon"
+	"github.com/riclolsen/go-iecp5/internal/tlsclass"
 	"github.com/riclolsen/go-iecp5/secevent"
 )
 
@@ -50,21 +47,7 @@ func addrString(a net.Addr) string {
 	return a.String()
 }
 
-func tlsPeerInfo(cs tls.ConnectionState) *secevent.TLSPeer {
-	t := &secevent.TLSPeer{
-		Version: cs.Version, CipherSuite: cs.CipherSuite, ServerName: cs.ServerName,
-		Verified: len(cs.VerifiedChains) > 0,
-	}
-	if len(cs.PeerCertificates) > 0 {
-		c := cs.PeerCertificates[0]
-		sum := sha256.Sum256(c.Raw)
-		t.Subject, t.Issuer = c.Subject.String(), c.Issuer.String()
-		t.SerialHex = c.SerialNumber.Text(16)
-		t.NotAfter = c.NotAfter
-		t.FingerprintSHA256 = hex.EncodeToString(sum[:])
-	}
-	return t
-}
+func tlsPeerInfo(cs tls.ConnectionState) *secevent.TLSPeer { return peerinfo.TLS(cs) }
 
 // SetCyberEventSink sets where an endpoint delivers security events; nil
 // turns them off and flushes what is queued. It exists for ServerSpecial,
@@ -374,54 +357,9 @@ type tlsEvent struct {
 
 // classifyTLSError maps a handshake failure to a security event.
 func classifyTLSError(err error, handshake bool) (tlsEvent, bool) {
-	var out tlsEvent
-	out.Err = err
-	var cve *tls.CertificateVerificationError
-	var rhe tls.RecordHeaderError
-	msg := err.Error()
-	switch {
-	case errors.As(err, &cve):
-		out.Kind, out.Action = secevent.KindTLSCertRejected, secevent.ActRejected
-		out.Detail = "the peer's certificate was rejected: " + cve.Err.Error()
-		if len(cve.UnverifiedCertificates) > 0 {
-			c := cve.UnverifiedCertificates[0]
-			sum := sha256.Sum256(c.Raw)
-			out.tlsInfo = &secevent.TLSPeer{Subject: c.Subject.String(), Issuer: c.Issuer.String(),
-				SerialHex: c.SerialNumber.Text(16), NotAfter: c.NotAfter,
-				FingerprintSHA256: hex.EncodeToString(sum[:])}
-		}
-	case errors.As(err, &rhe):
-		if rhe.RecordHeader[0] == startFrame {
-			out.Kind = secevent.KindTLSPlaintext
-			out.Detail = "a peer is speaking plaintext IEC 104 to the TLS port"
-		} else {
-			out.Kind = secevent.KindTLSNonTLSProbe
-			out.Detail = fmt.Sprintf("non-TLS bytes on the TLS port (starting % x): a scanner or the wrong protocol", rhe.RecordHeader[:])
-		}
-		out.Action = secevent.ActRejected
-	case errors.Is(err, os.ErrDeadlineExceeded):
-		out.Kind, out.Action = secevent.KindTLSHandshakeTO, secevent.ActDisconnected
-		out.Detail = "the TLS handshake did not complete in time"
-	case strings.Contains(msg, "client didn't provide a certificate"):
-		out.Kind, out.Action = secevent.KindTLSNoClientCert, secevent.ActRejected
-		out.Detail = "a client certificate is required and none was presented"
-	case strings.Contains(msg, "remote error: tls: bad certificate"),
-		strings.Contains(msg, "remote error: tls: unknown certificate authority"),
-		strings.Contains(msg, "remote error: tls: certificate expired"),
-		strings.Contains(msg, "remote error: tls: unknown certificate"),
-		strings.Contains(msg, "remote error: tls: certificate required"):
-		out.Kind, out.Action = secevent.KindTLSLocalCertReject, secevent.ActRejected
-		out.Detail = "the peer rejected OUR certificate (" + msg + ")"
-	default:
-		// Anything else is a TLS failure only when we know a handshake was
-		// under way; a dialling client cannot tell it from a refused connect.
-		if !handshake {
-			return out, false
-		}
-		out.Kind, out.Action = secevent.KindTLSHandshakeFailed, secevent.ActRejected
-		out.Detail = "TLS handshake failed"
-	}
-	return out, true
+	c, ok := tlsclass.Classify(err, handshake, tlsclass.Protocol{Name: "IEC 104",
+		Starts: func(b byte) bool { return b == startFrame }})
+	return tlsEvent{Event: c.Event, tlsInfo: c.TLS}, ok
 }
 
 // reportDialError raises the TLS event behind a failed dial, when it was one.

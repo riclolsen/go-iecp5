@@ -76,10 +76,7 @@ func TestTLSEvents(t *testing.T) {
 	good := ca.issue(t, "master", 24*time.Hour)
 
 	handshake := func(clientCfg *tls.Config) error {
-		conn, err := net.DialTimeout("tcp", addr, 2*time.Second)
-		if err != nil {
-			return err
-		}
+		conn := dialRetry(t, addr) // the server may not be listening yet
 		defer conn.Close()
 		tc := tls.Client(conn, clientCfg)
 		_ = tc.SetDeadline(time.Now().Add(2 * time.Second))
@@ -87,7 +84,7 @@ func TestTLSEvents(t *testing.T) {
 			return err
 		}
 		// TLS 1.3: the server's verdict arrives with the first read.
-		_, err = tc.Read(make([]byte, 1))
+		_, err := tc.Read(make([]byte, 1))
 		return err
 	}
 	base := func() *tls.Config {

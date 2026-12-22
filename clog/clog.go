@@ -51,6 +51,22 @@ func (sf *Clog) SetLogProvider(p LogProvider) {
 	}
 }
 
+// SetPrefix changes the prefix of the default logger, leaving its mode as it
+// is. It does nothing to a provider set with SetLogProvider.
+func (sf *Clog) SetPrefix(prefix string) {
+	if l, ok := sf.provider.(defaultLogger); ok {
+		l.Logger.SetPrefix(prefix)
+	}
+}
+
+// Always logs at CRITICAL level whether or not output is enabled. It is for
+// faults that must not pass unnoticed, such as a recovered panic.
+func (sf Clog) Always(format string, v ...interface{}) {
+	if sf.provider != nil {
+		sf.provider.Critical(format, v...)
+	}
+}
+
 // Critical Log CRITICAL level message.
 func (sf Clog) Critical(format string, v ...interface{}) {
 	if atomic.LoadUint32(&sf.has) == 1 {

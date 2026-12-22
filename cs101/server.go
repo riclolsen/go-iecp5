@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -89,7 +90,6 @@ func NewServer(handler ServerHandlerInterface) *Server {
 		reconnectInterval: DefaultReconnectInterval,
 		Clog:              clog.NewLogger("cs101 server => "), // Placeholder address initially
 	}
-	srv.Clog.LogMode(true) // Enable logging by default
 	srv.cyber.init("iec101", "server")
 	return srv
 }
@@ -101,8 +101,7 @@ func (sf *Server) SetConfig(cfg Config) *Server {
 	} else {
 		sf.config = cfg
 		// Update logger prefix if address changed
-		sf.Clog = clog.NewLogger(fmt.Sprintf("cs101 server [%s] => ", cfg.transportLabel()))
-		sf.Clog.LogMode(true) // Re-enable logging
+		sf.Clog.SetPrefix(fmt.Sprintf("cs101 server [%s] => ", cfg.transportLabel()))
 	}
 	return sf
 }
@@ -169,6 +168,7 @@ func (sf *Server) run() {
 	sf.Debug("Server run loop started")
 	transporter := NewTransporter(sf.config.Transport, sf.config.Serial, sf.config.TCP)
 	transporter.SetBusyHandler(sf.reportBusy)
+	transporter.SetHandshakeErrorHandler(sf.reportHandshake)
 	defer func() {
 		_ = transporter.Close()
 		sf.cyber.em.Close()
@@ -245,10 +245,11 @@ drain:
 	sf.connCtx, sf.connCancel = context.WithCancel(sf.ctx)
 
 	// Start communication and handler loops
-	sf.wg.Add(3)
+	sf.wg.Add(4)
 	go sf.frameRecvLoop()
 	go sf.frameSendLoop()
 	go sf.handlerLoop()
+	go sf.asduLoop()
 
 	// Wait for context cancellation (from Close() or internal error)
 	<-sf.connCtx.Done()
@@ -341,8 +342,32 @@ func (sf *Server) frameSendLoop() {
 	}
 }
 
-// handlerLoop processes incoming frames and decoded ASDUs, and supervises
-// the balanced-mode primary role.
+// asduLoop runs the application handlers. It is separate from handlerLoop so
+// that a slow handler never stops the link layer from answering the primary.
+func (sf *Server) asduLoop() {
+	defer sf.wg.Done()
+	for {
+		select {
+		case <-sf.connCtx.Done():
+			return
+		case payload := <-sf.handlerPayload:
+			sf.Debug("Processing ASDU: %s", payload.Identifier)
+			if err := sf.callHandler(payload); err != nil {
+				sf.Warn("Error in ASDU handler: %v (ASDU: %s)", err, payload.Identifier)
+			}
+		}
+	}
+}
+
+// handlerBusy reports whether no more user data can be buffered for the
+// handlers. Only the link loop adds to the buffer, so a false result stays
+// valid until it does.
+func (sf *Server) handlerBusy() bool {
+	return len(sf.handlerPayload) == cap(sf.handlerPayload)
+}
+
+// handlerLoop processes incoming frames and supervises the balanced-mode
+// primary role. It must never block on the application.
 func (sf *Server) handlerLoop() {
 	sf.Debug("handlerLoop started")
 	defer func() {
@@ -361,11 +386,6 @@ func (sf *Server) handlerLoop() {
 			sf.Debug("Processing Frame: Start=0x%02X, Ctrl=%s", frame.Start, frame.GetControlField())
 			if err := sf.handleIncomingFrame(frame); err != nil {
 				sf.Error("Error handling incoming frame: %v", err)
-			}
-		case payload := <-sf.handlerPayload: // Process payload from handleIncomingFrame
-			sf.Debug("Processing ASDU: %s", payload.Identifier)
-			if err := sf.callHandler(payload); err != nil {
-				sf.Warn("Error in ASDU handler: %v (ASDU: %s)", err, payload.Identifier)
 			}
 		case <-ticker.C:
 			if sf.isBalanced() {
@@ -486,6 +506,13 @@ func (sf *Server) handleIncomingFrame(frame *Frame) error {
 			sf.emit(sf.linkEvent(secevent.KindProtoCS101FCV, secevent.ActIgnored, "confirmed user data with FCV=0", frame))
 			return nil
 		}
+		if sf.handlerBusy() {
+			// Refuse the data and leave the FCB where it was, so that the
+			// primary's repetition of this frame is processed as new.
+			sf.fcbExpected = !sf.fcbExpected
+			sf.Warn("Handlers are busy, answering user data with NACK.")
+			return sf.sendLinkNack()
+		}
 		sf.dispatchASDU(frame)
 		return sf.sendLinkAck()
 
@@ -542,7 +569,10 @@ func (sf *Server) dispatchASDU(frame *Frame) {
 	}
 	select {
 	case sf.handlerPayload <- payload:
-	case <-sf.connCtx.Done():
+	default:
+		// Only reachable for data that cannot be refused at the link layer
+		// (broadcast or SEND/NO REPLY).
+		sf.Warn("Handlers are busy, dropping unconfirmed ASDU: %s", payload.Identifier)
 	}
 }
 
@@ -678,7 +708,7 @@ func (sf *Server) callHandler(payload handlerASDUPayload) (err error) {
 	defer func() {
 		if r := recover(); r != nil {
 			err = fmt.Errorf("panic recovered in handler: %v", r)
-			sf.Critical("%v", err)
+			sf.Always("%v\n%s", err, debug.Stack())
 		}
 	}()
 
@@ -909,6 +939,12 @@ func (sf *Server) respondClassData(class int) error {
 func (sf *Server) Send(a *asdu.ASDU) error {
 	if sf.connectStatus() != statusConnected {
 		return ErrUseClosedConnection
+	}
+	// Encode now so that the caller learns of an ASDU that cannot be sent;
+	// queue a clone so that later changes by the caller do not affect it.
+	a = a.Clone()
+	if _, err := a.MarshalBinary(); err != nil {
+		return err
 	}
 
 	sf.dataMux.Lock()

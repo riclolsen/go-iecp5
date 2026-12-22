@@ -124,6 +124,9 @@ func (sf *serverSpec) running(ctx context.Context) {
 		sf.conn = conn
 		sf.run(ctx)
 		sf.Debug("disconnected server %+v", sf.option.server)
+		if !sf.option.autoReconnect {
+			return
+		}
 		select {
 		case <-ctx.Done():
 			return

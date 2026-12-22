@@ -6,11 +6,13 @@ package cs104
 
 import (
 	"errors"
+
+	"github.com/riclolsen/go-iecp5/asdu"
 )
 
 // error defined
 var (
 	ErrUseClosedConnection = errors.New("use of closed connection")
-	ErrBufferFulled        = errors.New("buffer is full")
+	ErrBufferFulled        = asdu.ErrBufferFull
 	ErrNotActive           = errors.New("server is not active")
 )

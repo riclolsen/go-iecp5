@@ -43,7 +43,9 @@ separate. The caller closes the shared dispatcher after all endpoints stop.
 applies, a MITRE ATT&CK for ICS hint. Protocol context fields (link address,
 type, cause, common address, IOA, sequence numbers) are valid only when the
 matching bit is set in `Fields`. `Peer` holds the remote address, the **MAC
-address** when known, and the TLS certificate summary.
+address** when known, and the TLS certificate summary (`cs104`, and `cs101`
+and `cs103` over TCP with TLS; a `cs101` TLS server has it from the start of
+the connection, because it takes a connection only after the handshake).
 
 ## Peer MAC address
 

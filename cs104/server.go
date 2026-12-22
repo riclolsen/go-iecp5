@@ -10,6 +10,8 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -25,13 +27,17 @@ const timeoutResolution = 100 * time.Millisecond
 
 // Server the common server
 type Server struct {
-	config         Config
-	params         asdu.Params
-	handler        ServerHandlerInterface
-	TLSConfig      *tls.Config
-	mux            sync.Mutex
-	sessions       map[*SrvSession]struct{}
-	listen         net.Listener
+	config    Config
+	params    asdu.Params
+	handler   ServerHandlerInterface
+	TLSConfig *tls.Config
+	mux       sync.Mutex
+	sessions  map[*SrvSession]struct{}
+	listen    net.Listener
+	// served is set once a listener has been served, closeRequested by a
+	// Close that came before that; both are guarded by mux.
+	served         bool
+	closeRequested bool
 	onConnection   func(asdu.Connect)
 	connectionLost func(asdu.Connect)
 	clog.Clog
@@ -115,6 +121,13 @@ func (sf *Server) serve(listen net.Listener) error {
 		sf.guard = secevent.NewGuard(secevent.Policy{}, &sf.cyber)
 	}
 	sf.mux.Lock()
+	if sf.closeRequested {
+		sf.closeRequested = false
+		sf.mux.Unlock()
+		_ = listen.Close()
+		return net.ErrClosed
+	}
+	sf.served = true
 	sf.listen = listen
 	sf.mux.Unlock()
 
@@ -223,7 +236,12 @@ func (sf *Server) serve(listen net.Listener) error {
 	}
 }
 
-// Close close the server
+// Close stops the server and waits for its sessions to end. A Close that
+// comes before the server has started makes the next ListenAndServer return
+// at once with net.ErrClosed.
+//
+// Called from a handler or a connection callback, which runs on a session
+// that Close would have to wait for, it returns without waiting.
 func (sf *Server) Close() error {
 	var err error
 
@@ -231,15 +249,62 @@ func (sf *Server) Close() error {
 	if sf.listen != nil {
 		err = sf.listen.Close()
 		sf.listen = nil
+	} else if !sf.served {
+		sf.closeRequested = true
 	}
 	sf.mux.Unlock()
-	sf.wg.Wait()
-	sf.cyber.Close()
+
+	finish := func() {
+		sf.wg.Wait()
+		sf.cyber.Close()
+	}
+	if onSessionGoroutine() {
+		go finish()
+	} else {
+		finish()
+	}
 	return err
 }
 
+// onSessionGoroutine reports whether the caller is running on a goroutine of
+// a server session.
+func onSessionGoroutine() bool {
+	pcs := make([]uintptr, 64)
+	n := runtime.Callers(2, pcs)
+	for n == len(pcs) {
+		pcs = make([]uintptr, 2*len(pcs))
+		n = runtime.Callers(2, pcs)
+	}
+	frames := runtime.CallersFrames(pcs[:n])
+	for {
+		f, more := frames.Next()
+		if strings.HasSuffix(f.Function, ".(*SrvSession).run") ||
+			strings.HasSuffix(f.Function, ".(*SrvSession).handlerLoop") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// activeSessions returns the sessions whose master has data transfer started.
+// A connected master that has not sent STARTDT, such as the standby side of a
+// redundancy group, takes no part in a broadcast.
+func (sf *Server) activeSessions() []*SrvSession {
+	sf.mux.Lock()
+	defer sf.mux.Unlock()
+	sessions := make([]*SrvSession, 0, len(sf.sessions))
+	for k := range sf.sessions {
+		if k.dataActive.Load() {
+			sessions = append(sessions, k)
+		}
+	}
+	return sessions
+}
+
 // Send imp interface Connect
-// Send broadcasts an ASDU to every connected master.
+// Send broadcasts an ASDU to every master with data transfer started.
 //
 // It reports an error when a session could not accept the ASDU: a session's
 // send buffer is finite and SrvSession.Send does not block, so a burst that
@@ -254,10 +319,9 @@ func (sf *Server) Close() error {
 // A retry re-sends to the sessions that did accept the ASDU. When duplicates
 // matter, use SendWait, which retries only the sessions that refused it.
 func (sf *Server) Send(a *asdu.ASDU) error {
-	sf.mux.Lock()
 	var total, failed int
 	var firstErr error
-	for k := range sf.sessions {
+	for _, k := range sf.activeSessions() {
 		total++
 		if err := k.Send(a.Clone()); err != nil {
 			failed++
@@ -266,7 +330,6 @@ func (sf *Server) Send(a *asdu.ASDU) error {
 			}
 		}
 	}
-	sf.mux.Unlock()
 
 	switch {
 	case failed == 0:
@@ -292,17 +355,13 @@ func (sf *Server) Send(a *asdu.ASDU) error {
 func (sf *Server) SendWait(ctx context.Context, a *asdu.ASDU) error {
 	const retry = 2 * time.Millisecond
 
-	sf.mux.Lock()
-	sessions := make([]*SrvSession, 0, len(sf.sessions))
-	for k := range sf.sessions {
-		sessions = append(sessions, k)
-	}
-	sf.mux.Unlock()
+	sessions := sf.activeSessions()
 
 	var failed int
 	var firstErr error
 	for _, sess := range sessions {
-		for {
+		// A master that stops data transfer while we wait is owed nothing.
+		for sess.dataActive.Load() {
 			err := sess.Send(a.Clone())
 			if err == nil {
 				break

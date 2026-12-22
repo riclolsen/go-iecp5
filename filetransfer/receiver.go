@@ -10,6 +10,9 @@ import (
 	"github.com/riclolsen/go-iecp5/asdu"
 )
 
+// maxDirectoryEntries bounds a listing whose last entry never comes.
+const maxDirectoryEntries = 10000
+
 // Receiver is the controlling station (master) side of a monitor-direction
 // file transfer: it calls the directory, selects files, requests their
 // sections, verifies each section checksum and assembles the result.
@@ -30,6 +33,7 @@ type Receiver struct {
 	called     bool // call file was sent after the file ready
 	sectionBuf []byte
 	fileBuf    []byte
+	dirBuf     []asdu.DirectoryInfo // listing received so far
 
 	onFile      func(Entry, []byte)
 	onDirectory func(asdu.CommonAddr, []asdu.DirectoryInfo)
@@ -61,7 +65,8 @@ func (sf *Receiver) SetFileHandler(f func(Entry, []byte)) *Receiver {
 }
 
 // SetDirectoryHandler sets the callback invoked with each received
-// directory listing.
+// directory listing. A requested listing that spans several ASDUs is
+// delivered once, when the entry flagged as the last one arrives.
 func (sf *Receiver) SetDirectoryHandler(f func(asdu.CommonAddr, []asdu.DirectoryInfo)) *Receiver {
 	sf.mu.Lock()
 	sf.onDirectory = f
@@ -97,6 +102,9 @@ func (sf *Receiver) reset() {
 // RequestDirectory calls the directory of the given common address
 // ([F_SC_NA_1] with SCQ = default).
 func (sf *Receiver) RequestDirectory(c asdu.Connect, ca asdu.CommonAddr) error {
+	sf.mu.Lock()
+	sf.dirBuf = nil
+	sf.mu.Unlock()
 	return asdu.CallOrSelectFile(c, asdu.CauseOfTransmission{Cause: asdu.Request}, ca,
 		asdu.CallOrSelectFileInfo{
 			Ioa: asdu.InfoObjAddrIrrelevant,
@@ -189,6 +197,14 @@ func (sf *Receiver) step(a *asdu.ASDU) ([]action, *completed, error) {
 		if cb == nil {
 			return nil, nil, nil
 		}
+		if a.Coa.Cause == asdu.Request {
+			sf.dirBuf = append(sf.dirBuf, dir...)
+			last := len(dir) > 0 && dir[len(dir)-1].Sof.IsLastFileOfDirectory
+			if !last && len(sf.dirBuf) < maxDirectoryEntries {
+				return nil, nil, nil
+			}
+			dir, sf.dirBuf = sf.dirBuf, nil
+		}
 		// Deliver via an action so the callback runs outside the lock.
 		return []action{func(asdu.Connect) error { cb(ca, dir); return nil }}, nil, nil
 
@@ -262,10 +278,24 @@ func (sf *Receiver) step(a *asdu.ASDU) ([]action, *completed, error) {
 		return sf.onLastSectionOrSegment(a)
 
 	case asdu.F_AF_NA_1:
-		// Control-direction ASDU: produced by this component, not received.
+		// Received only as the controlled station's refusal of a request.
+		ack := a.GetAckFileOrSection()
+		if sf.active && ack.Nof == sf.nof &&
+			(ack.Afq.Action == asdu.AFQNegAckFile || ack.Afq.Action == asdu.AFQNegAckSection) {
+			sf.reset()
+			if ack.Afq.Error == asdu.FileErrUnexpectedNameOfFile {
+				return nil, nil, ErrFileNotFound
+			}
+			return nil, nil, ErrRefused
+		}
 		return nil, nil, ErrUnsupported
 
 	case asdu.F_SC_NA_1:
+		// Our own request mirrored back as not understood.
+		if sf.active && (a.Coa.IsNegative || a.Coa.Cause >= asdu.UnknownTypeID && a.Coa.Cause <= asdu.UnknownIOA) {
+			sf.reset()
+			return nil, nil, ErrRefused
+		}
 		return nil, nil, ErrUnsupported
 	}
 	return nil, nil, nil

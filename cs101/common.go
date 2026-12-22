@@ -35,26 +35,3 @@ type SerialConfig struct {
 	// Timeout specifies the read/write timeout for the serial port. 0 means no timeout.
 	Timeout time.Duration
 }
-
-// mapParity maps a byte representation to serial.Parity.
-// Used for transitioning from placeholder values if needed, or for validation.
-// 0 = None, 1 = Odd, 2 = Even. Returns NoParity for invalid values.
-func mapParity(p byte) serial.Parity {
-	switch p {
-	case 1:
-		return serial.OddParity
-	case 2:
-		return serial.EvenParity
-	default: // Includes 0
-		return serial.NoParity
-	}
-}
-
-// mapStopBits maps a byte representation to serial.StopBits.
-// 1 = OneStopBit, 2 = TwoStopBits. Returns OneStopBit for invalid values.
-func mapStopBits(s byte) serial.StopBits {
-	if s == 2 {
-		return serial.TwoStopBits
-	}
-	return serial.OneStopBit // Default includes 1
-}

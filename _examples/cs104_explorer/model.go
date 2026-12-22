@@ -433,7 +433,7 @@ func (m *Model) HandleKey(key string) (tea.Model, tea.Cmd) {
 		return m, m.conn.clockSync()
 	case "T":
 		m.txASDU++
-		m.addLog("tx", "test command (C_TS_NA_1)")
+		m.addLog("tx", "test command (C_TS_TA_1)")
 		return m, m.conn.testCommand()
 	case "R":
 		m.openResetDialog()

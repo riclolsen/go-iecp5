@@ -8,10 +8,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"os"
-	"strings"
+	"runtime/debug"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -71,12 +70,14 @@ type SrvSession struct {
 	started   time.Time
 	framesIn  atomic.Uint64 // frames that parsed
 	framesOut atomic.Uint64
-	endMu     sync.Mutex
-	endReason string
-	guard     *secevent.Guard
-	pol       secevent.Policy
-	fl        *secasdu.FrameLimits
-	insp      *secasdu.Inspector
+	// dataActive mirrors run's STARTDT state for Server broadcasts.
+	dataActive atomic.Bool
+	endMu      sync.Mutex
+	endReason  string
+	guard      *secevent.Guard
+	pol        secevent.Policy
+	fl         *secasdu.FrameLimits
+	insp       *secasdu.Inspector
 	// admission result handed over by the Server, consumed by beginCyber
 	presetID   uint64
 	presetPeer *secevent.PeerInfo
@@ -142,19 +143,9 @@ func (sf *SrvSession) sendLoop() {
 					return
 				}
 				if err != nil {
-					// See: https://github.com/golang/go/issues/4373
-					if err != io.EOF && err != io.ErrClosedPipe ||
-						strings.Contains(err.Error(), "use of closed network connection") {
-						sf.Error("sendRaw failed, %v", err)
-						sf.noteEnd(fmt.Sprintf("send failed: %v", err))
-						return
-					}
-					if e, ok := err.(net.Error); !ok || !e.Temporary() {
-						sf.Error("sendRaw failed, %v", err)
-						sf.noteEnd(fmt.Sprintf("send failed: %v", err))
-						return
-					}
-					// temporary error may be recoverable
+					sf.Error("sendRaw failed, %v", err)
+					sf.noteEnd(fmt.Sprintf("send failed: %v", err))
+					return
 				}
 				wrCnt += byteCount
 			}
@@ -178,6 +169,7 @@ func (sf *SrvSession) run(ctx context.Context) {
 
 	// default: STOPDT, when connected establish and not enable "data transfer" yet
 	var isActive = false
+	sf.dataActive.Store(false)
 	// pendingStopDt records a STOPDT activation whose confirmation is waiting
 	// for the I-frames already sent to be acknowledged.
 	var pendingStopDt = false
@@ -242,6 +234,7 @@ func (sf *SrvSession) run(ctx context.Context) {
 		sf.onConnection(sf)
 	}
 	defer func() {
+		sf.dataActive.Store(false)
 		sf.setConnectStatus(disconnected)
 		checkTicker.Stop()
 		_ = sf.conn.Close() // chain trigger cancel
@@ -255,21 +248,19 @@ func (sf *SrvSession) run(ctx context.Context) {
 
 	for {
 		// "k" is the maximum number of outstanding (unacknowledged) I-frames,
-		// so stop handing out new ones once the count reaches k.
+		// so stop handing out new ones once the count reaches k. A nil
+		// channel never delivers.
+		var toSend <-chan []byte
 		if isActive && seqNoCount(sf.ackNoSend, sf.seqNoSend) < sf.config.SendUnAckLimitK {
-			select {
-			case o := <-sf.sendASDU:
-				sendIFrame(o)
-				idleTimeout3Sine = time.Now()
-				continue
-			case <-sf.ctx.Done():
-				return
-			default: // make no block
-			}
+			toSend = sf.sendASDU
 		}
 		select {
 		case <-sf.ctx.Done():
 			return
+		case o := <-toSend:
+			sendIFrame(o)
+			idleTimeout3Sine = time.Now()
+
 		case now := <-checkTicker.C:
 			// check all timeouts
 			if now.Sub(testFrAliveSendSince) >= sf.config.SendUnAckTimeout1 {
@@ -400,6 +391,9 @@ func (sf *SrvSession) run(ctx context.Context) {
 						return
 					}
 					sf.emit(secevent.Event{Kind: secevent.KindCtrlStartDT, Detail: "STARTDT act received"})
+					// Before the confirmation, so that a broadcast made once
+					// the master has seen it includes this session.
+					sf.dataActive.Store(true)
 					sendUFrame(uStartDtConfirm)
 					isActive = true
 					everActive = true
@@ -427,6 +421,7 @@ func (sf *SrvSession) run(ctx context.Context) {
 					// This is the procedure of IEC 60870-5-104 subclause 5.3
 					// and what the IEC 60870-5-604 conformance tests expect.
 					isActive = false
+					sf.dataActive.Store(false)
 					// Acknowledge what was received before stopping, so the
 					// controlling station is not left waiting on us either.
 					if sf.ackNoRcv != sf.seqNoRcv {
@@ -563,7 +558,7 @@ func (sf *SrvSession) updateAckNoOut(ackNo uint16) (ok bool) {
 func (sf *SrvSession) serverHandler(asduPack *asdu.ASDU) error {
 	defer func() {
 		if err := recover(); err != nil {
-			sf.Critical("server handler %+v", err)
+			sf.Always("server handler panic: %+v\n%s", err, debug.Stack())
 		}
 	}()
 
@@ -629,6 +624,19 @@ func (sf *SrvSession) serverHandler(asduPack *asdu.ASDU) error {
 			return asduPack.SendReplyMirror(sf, asdu.UnknownCA)
 		}
 		ioa, _ := asduPack.GetTestCommand()
+		if ioa != asdu.InfoObjAddrIrrelevant {
+			return asduPack.SendReplyMirror(sf, asdu.UnknownIOA)
+		}
+		return asduPack.SendReplyMirror(sf, asdu.ActivationCon)
+
+	case asdu.C_TS_TA_1: // TestCommand with time tag, the one of the 104 profile
+		if asduPack.Identifier.Coa.Cause != asdu.Activation {
+			return asduPack.SendReplyMirror(sf, asdu.UnknownCOT)
+		}
+		if asduPack.CommonAddr == asdu.InvalidCommonAddr {
+			return asduPack.SendReplyMirror(sf, asdu.UnknownCA)
+		}
+		ioa, _, _ := asduPack.GetTestCommandCP56Time2a()
 		if ioa != asdu.InfoObjAddrIrrelevant {
 			return asduPack.SendReplyMirror(sf, asdu.UnknownIOA)
 		}

@@ -59,7 +59,45 @@ var (
 	// ErrUnsupported indicates a requested service this implementation does
 	// not provide.
 	ErrUnsupported = errors.New("filetransfer: unsupported service")
+	// ErrRefused indicates that the controlled station rejected the request.
+	ErrRefused = errors.New("filetransfer: refused by the controlled station")
+	// ErrDeleteDisabled is returned for a delete request when the Sender has
+	// not been told to allow it.
+	ErrDeleteDisabled = errors.New("filetransfer: deleting files is not enabled")
+	// ErrFileTooLarge indicates a file longer than the protocol can describe.
+	ErrFileTooLarge = errors.New("filetransfer: file too large")
 )
+
+// A section is named by one octet, and section 0 is not used.
+const maxSections = 255
+
+// How long a sender waits for room in a full send buffer before giving up,
+// and how often it looks.
+const (
+	sendStallLimit = 30 * time.Second
+	sendRetry      = 2 * time.Millisecond
+)
+
+// patientConn waits for room when the connection's send buffer is full. It
+// retries one ASDU at a time, so nothing already queued is sent again.
+type patientConn struct{ asdu.Connect }
+
+// Send implements asdu.Connect.
+func (c patientConn) Send(a *asdu.ASDU) error {
+	var deadline time.Time
+	for {
+		err := c.Connect.Send(a)
+		if !errors.Is(err, asdu.ErrBufferFull) {
+			return err
+		}
+		if deadline.IsZero() {
+			deadline = time.Now().Add(sendStallLimit)
+		} else if time.Now().After(deadline) {
+			return err
+		}
+		time.Sleep(sendRetry)
+	}
+}
 
 // Entry describes one file held by a Store.
 type Entry struct {
