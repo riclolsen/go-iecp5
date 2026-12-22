@@ -42,7 +42,7 @@ jobs:
         id: version
         run: echo "version=${{ github.event.inputs.tag || github.ref_name }}" >> "$GITHUB_OUTPUT"
 
-      - name: Build for every Go target platform
+      - name: Build for every Go target platform except macOS
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
@@ -62,7 +62,7 @@ jobs:
           mkdir -p "$root/dist"
           : > "$root/build-report.txt"
 
-          for target in $(go tool dist list); do
+          for target in $(go tool dist list | grep -v '^darwin/'); do
             export GOOS="${target%/*}"
             export GOARCH="${target#*/}"
 
