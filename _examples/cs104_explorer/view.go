@@ -1019,7 +1019,7 @@ func helpLines() []string {
 		key("i", "general interrogation (C_IC_NA_1)"),
 		key("p", "counter interrogation (C_CI_NA_1)"),
 		key("t", "clock synchronisation (C_CS_NA_1)"),
-		key("T", "test command (C_TS_NA_1)"),
+		key("T", "test command (C_TS_TA_1)"),
 		key("R", "reset process (C_RP_NA_1)"),
 		key("s", "read command for one address (C_RD_NA_1)"),
 		"",

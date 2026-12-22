@@ -16,6 +16,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/riclolsen/go-iecp5/internal/peerinfo"
 	"github.com/riclolsen/go-iecp5/internal/secasdu"
 	"github.com/riclolsen/go-iecp5/internal/secmon"
 	"github.com/riclolsen/go-iecp5/secevent"
@@ -50,21 +51,7 @@ func addrString(a net.Addr) string {
 	return a.String()
 }
 
-func tlsPeerInfo(cs tls.ConnectionState) *secevent.TLSPeer {
-	t := &secevent.TLSPeer{
-		Version: cs.Version, CipherSuite: cs.CipherSuite, ServerName: cs.ServerName,
-		Verified: len(cs.VerifiedChains) > 0,
-	}
-	if len(cs.PeerCertificates) > 0 {
-		c := cs.PeerCertificates[0]
-		sum := sha256.Sum256(c.Raw)
-		t.Subject, t.Issuer = c.Subject.String(), c.Issuer.String()
-		t.SerialHex = c.SerialNumber.Text(16)
-		t.NotAfter = c.NotAfter
-		t.FingerprintSHA256 = hex.EncodeToString(sum[:])
-	}
-	return t
-}
+func tlsPeerInfo(cs tls.ConnectionState) *secevent.TLSPeer { return peerinfo.TLS(cs) }
 
 // SetCyberEventSink sets where an endpoint delivers security events; nil
 // turns them off and flushes what is queued. It exists for ServerSpecial,

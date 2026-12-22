@@ -73,7 +73,8 @@ func (sf *ClientOption) SetAutoReconnect(b bool) *ClientOption {
 	return sf
 }
 
-// SetTLSConfig set tls config
+// SetTLSConfig set tls config. A non-nil config makes the connection TLS
+// whatever the scheme of the server URI, "tcp://" included.
 func (sf *ClientOption) SetTLSConfig(t *tls.Config) *ClientOption {
 	sf.TLSConfig = t
 	return sf

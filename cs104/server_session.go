@@ -634,6 +634,19 @@ func (sf *SrvSession) serverHandler(asduPack *asdu.ASDU) error {
 		}
 		return asduPack.SendReplyMirror(sf, asdu.ActivationCon)
 
+	case asdu.C_TS_TA_1: // TestCommand with time tag, the one of the 104 profile
+		if asduPack.Identifier.Coa.Cause != asdu.Activation {
+			return asduPack.SendReplyMirror(sf, asdu.UnknownCOT)
+		}
+		if asduPack.CommonAddr == asdu.InvalidCommonAddr {
+			return asduPack.SendReplyMirror(sf, asdu.UnknownCA)
+		}
+		ioa, _, _ := asduPack.GetTestCommandCP56Time2a()
+		if ioa != asdu.InfoObjAddrIrrelevant {
+			return asduPack.SendReplyMirror(sf, asdu.UnknownIOA)
+		}
+		return asduPack.SendReplyMirror(sf, asdu.ActivationCon)
+
 	case asdu.C_RP_NA_1: // ResetProcessCmd
 		if asduPack.Identifier.Coa.Cause != asdu.Activation {
 			return asduPack.SendReplyMirror(sf, asdu.UnknownCOT)

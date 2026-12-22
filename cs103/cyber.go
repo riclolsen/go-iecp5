@@ -5,9 +5,11 @@
 package cs103
 
 import (
+	"io"
 	"sync/atomic"
 
 	"github.com/riclolsen/go-iecp5/cs101"
+	"github.com/riclolsen/go-iecp5/internal/peerinfo"
 	"github.com/riclolsen/go-iecp5/secevent"
 )
 
@@ -15,6 +17,8 @@ import (
 type clientCyber struct {
 	sessionID atomic.Uint64
 	em        secevent.Emitter
+	// port is the last transport opened, for the events to describe the peer.
+	port atomic.Pointer[io.ReadWriteCloser]
 }
 
 // SetCyberEventSink sets where the client delivers security events; nil turns
@@ -45,7 +49,11 @@ func (sf *Client) emit(e secevent.Event) {
 		return
 	}
 	if e.Peer.Network == "" {
-		e.Peer = secevent.PeerInfo{Network: "serial"}
+		var port any
+		if p := sf.cyber.port.Load(); p != nil {
+			port = *p
+		}
+		e.Peer = peerinfo.Of(port)
 	}
 	if e.SessionID == 0 {
 		e.SessionID = sf.cyber.sessionID.Load()

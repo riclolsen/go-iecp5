@@ -655,7 +655,7 @@ func (sf *Client) clientHandler(asduPack *asdu.ASDU) error {
 	case asdu.C_CS_NA_1: // ClockSynchronizationCmd
 		return sf.handler.ClockSyncHandler(sf, asduPack)
 
-	case asdu.C_TS_NA_1: // TestCommand
+	case asdu.C_TS_NA_1, asdu.C_TS_TA_1: // TestCommand
 		return sf.handler.TestCommandHandler(sf, asduPack)
 
 	case asdu.C_RP_NA_1: // ResetProcessCmd
@@ -761,9 +761,12 @@ func (sf *Client) DelayAcquireCommand(coa asdu.CauseOfTransmission, ca asdu.Comm
 	return asdu.DelayAcquireCommand(sf, coa, ca, msec)
 }
 
-// TestCommand  wrap asdu.TestCommand
+// TestCommand sends the IEC 60870-5-104 test command, C_TS_TA_1, tagged with
+// the current time (wrap asdu.TestCommandCP56Time2a). The untagged C_TS_NA_1 of
+// IEC 60870-5-101 is outside the 104 profile; for a peer that only knows it,
+// call asdu.TestCommand.
 func (sf *Client) TestCommand(coa asdu.CauseOfTransmission, ca asdu.CommonAddr) error {
-	return asdu.TestCommand(sf, coa, ca)
+	return asdu.TestCommandCP56Time2a(sf, coa, ca, time.Now())
 }
 
 // Allow to specify a paired server (e.g. for AL data forwarding)

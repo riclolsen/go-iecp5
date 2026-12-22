@@ -263,6 +263,7 @@ func (sf *Client) connectionManager() {
 		sf.Debug("%s connected successfully", desc)
 		sf.cyber.sessionID.Store(secevent.NextSessionID())
 		sf.port = conn
+		sf.cyber.port.Store(&conn)
 		sf.setConnectStatus(statusConnected)
 
 		sf.connCtx, sf.connCancel = context.WithCancel(sf.ctx)

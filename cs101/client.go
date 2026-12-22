@@ -896,12 +896,25 @@ func (sf *Client) callHandler(asduPack *asdu.ASDU) (err error) {
 	typeID := asduPack.Identifier.Type
 
 	switch {
+	// System commands mirrored by the secondary station (confirmation or
+	// refusal) go to their dedicated handlers, as in cs104.
+	case typeID == asdu.C_RD_NA_1:
+		err = sf.handler.ReadHandler(asduPack)
+	case typeID == asdu.C_CS_NA_1:
+		err = sf.handler.ClockSyncHandler(asduPack)
+	case typeID == asdu.C_TS_NA_1 || typeID == asdu.C_TS_TA_1:
+		err = sf.handler.TestCommandHandler(asduPack)
+	case typeID == asdu.C_RP_NA_1:
+		err = sf.handler.ResetProcessHandler(asduPack)
+	case typeID == asdu.C_CD_NA_1:
+		err = sf.handler.DelayAcquisitionHandler(asduPack)
+
 	// Interrogation Responses
 	case (cause == asdu.InterrogatedByStation || (cause >= asdu.InterrogatedByGroup1 && cause <= asdu.InterrogatedByGroup16)):
 		if typeID >= asdu.M_SP_NA_1 && typeID <= asdu.M_EP_TF_1 {
 			err = sf.handler.InterrogationHandler(asduPack)
 		} else {
-			sf.Warn("Received unexpected TypeID (%s) for Interrogation COT (%s)", typeID, cause)
+			sf.Warn("Received unexpected TypeID (%s) for Interrogation COT (%d)", typeID, cause)
 			err = sf.handler.ASDUHandler(asduPack, sf.clientNumber) // Fallback to generic
 		}
 
@@ -910,19 +923,15 @@ func (sf *Client) callHandler(asduPack *asdu.ASDU) (err error) {
 		if typeID == asdu.M_IT_NA_1 || typeID == asdu.M_IT_TA_1 || typeID == asdu.M_IT_TB_1 {
 			err = sf.handler.CounterInterrogationHandler(asduPack)
 		} else {
-			sf.Warn("Received unexpected TypeID (%s) for Counter Interrogation COT (%s)", typeID, cause)
+			sf.Warn("Received unexpected TypeID (%s) for Counter Interrogation COT (%d)", typeID, cause)
 			err = sf.handler.ASDUHandler(asduPack, sf.clientNumber) // Fallback to generic
 		}
 
-	// Activation Confirmation / Termination
+	// Activation Confirmation / Termination: process and parameter commands,
+	// interrogations and file transfer are all confirmed this way.
 	case cause == asdu.ActivationCon || cause == asdu.ActivationTerm:
-		if typeID >= asdu.C_SC_NA_1 && typeID <= asdu.C_BO_NA_1 {
-			sf.Debug("Received Activation Confirmation/Termination: %s", asduPack.Identifier)
-			err = sf.handler.ASDUHandler(asduPack, sf.clientNumber)
-		} else {
-			sf.Warn("Received unexpected TypeID (%s) for ActivationCon/Term COT (%s)", typeID, cause)
-			err = sf.handler.ASDUHandler(asduPack, sf.clientNumber) // Fallback to generic
-		}
+		sf.Debug("Received Activation Confirmation/Termination: %s", asduPack.Identifier)
+		err = sf.handler.ASDUHandler(asduPack, sf.clientNumber)
 
 	// End of Initialization
 	case typeID == asdu.M_EI_NA_1 && cause == asdu.Initialized:

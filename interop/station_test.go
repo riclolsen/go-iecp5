@@ -272,11 +272,6 @@ func (s *station) ASDUHandler(c asdu.Connect, a *asdu.ASDU) error {
 	case asdu.C_SC_NA_1, asdu.C_SC_TA_1, asdu.C_DC_NA_1, asdu.C_DC_TA_1, asdu.C_RC_NA_1, asdu.C_RC_TA_1,
 		asdu.C_SE_NA_1, asdu.C_SE_TA_1, asdu.C_SE_NB_1, asdu.C_SE_TB_1, asdu.C_SE_NC_1, asdu.C_SE_TC_1:
 		return s.command(c, a)
-	case asdu.C_TS_TA_1:
-		if !s.forMe(a) {
-			return mirror(c, a, asdu.UnknownCA, true)
-		}
-		return s.reply(c, a, asdu.ActivationCon, false)
 	case asdu.F_FR_NA_1, asdu.F_SR_NA_1, asdu.F_SC_NA_1, asdu.F_LS_NA_1, asdu.F_AF_NA_1, asdu.F_SG_NA_1:
 		return s.file(c, a)
 	}

@@ -91,8 +91,30 @@ type tcpAcceptor struct {
 // busyConn marks the Transporter free again when the connection closes.
 type busyConn struct {
 	net.Conn
-	once sync.Once
-	free func()
+	once  sync.Once
+	free  func()
+	state atomic.Pointer[tls.ConnectionState]
+}
+
+func (c *busyConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 && c.state.Load() == nil {
+		// Data has arrived, so the handshake is over and this cannot block.
+		if tc, ok := c.Conn.(*tls.Conn); ok {
+			cs := tc.ConnectionState()
+			c.state.Store(&cs)
+		}
+	}
+	return n, err
+}
+
+// TLSState returns the TLS state once the handshake is done. It never blocks,
+// unlike tls.Conn.ConnectionState during a handshake.
+func (c *busyConn) TLSState() (tls.ConnectionState, bool) {
+	if cs := c.state.Load(); cs != nil {
+		return *cs, true
+	}
+	return tls.ConnectionState{}, false
 }
 
 func (c *busyConn) Close() error {

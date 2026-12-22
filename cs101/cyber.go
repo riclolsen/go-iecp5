@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/riclolsen/go-iecp5/asdu"
+	"github.com/riclolsen/go-iecp5/internal/peerinfo"
 	"github.com/riclolsen/go-iecp5/internal/secasdu"
 	"github.com/riclolsen/go-iecp5/secevent"
 )
@@ -53,21 +54,10 @@ func (sf *Server) SetSecurityPolicy(p secevent.Policy) *Server {
 // SecurityStats returns the security event counters.
 func (sf *Server) SecurityStats() secevent.Stats { return sf.cyber.em.Stats() }
 
-// PeerInfo describes what is known of the other end: the TCP peer when the
-// transport is TCP, otherwise only that the link is serial.
-func (sf *Server) PeerInfo() secevent.PeerInfo {
-	p := secevent.PeerInfo{Network: "serial"}
-	if c := sf.UnderlyingConn(); c != nil {
-		p.Network = "tcp"
-		if a, err := netip.ParseAddrPort(addrOf(c.RemoteAddr())); err == nil {
-			p.RemoteAddr = a
-		}
-		if a, err := netip.ParseAddrPort(addrOf(c.LocalAddr())); err == nil {
-			p.LocalAddr = a
-		}
-	}
-	return p
-}
+// PeerInfo describes what is known of the other end: the TCP peer, with its
+// certificate over TLS, when the transport is TCP, otherwise only that the
+// link is serial.
+func (sf *Server) PeerInfo() secevent.PeerInfo { return peerinfo.Of(sf.Port()) }
 
 func addrOf(a net.Addr) string {
 	if a == nil {
@@ -184,16 +174,7 @@ func (sf *Client) emit(e secevent.Event) {
 		return
 	}
 	if e.Peer.Network == "" {
-		e.Peer = secevent.PeerInfo{Network: "serial"}
-		if c := sf.UnderlyingConn(); c != nil {
-			e.Peer.Network = "tcp"
-			if a, err := netip.ParseAddrPort(addrOf(c.RemoteAddr())); err == nil {
-				e.Peer.RemoteAddr = a
-			}
-			if a, err := netip.ParseAddrPort(addrOf(c.LocalAddr())); err == nil {
-				e.Peer.LocalAddr = a
-			}
-		}
+		e.Peer = peerinfo.Of(sf.Port())
 	}
 	if e.SessionID == 0 {
 		e.SessionID = sf.cyber.sessionID.Load()

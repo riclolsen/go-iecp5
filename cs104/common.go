@@ -23,7 +23,12 @@ type seqPending struct {
 func openConnection(uri *url.URL, tlsc *tls.Config, timeout time.Duration) (net.Conn, error) {
 	switch uri.Scheme {
 	case "tcp":
-		return net.DialTimeout("tcp", uri.Host, timeout)
+		// "tcp" is also what a bare host:port becomes. A configured TLS
+		// config must not be dropped there and the link left in cleartext.
+		if tlsc == nil {
+			return net.DialTimeout("tcp", uri.Host, timeout)
+		}
+		fallthrough
 	case "ssl":
 		fallthrough
 	case "tls":
