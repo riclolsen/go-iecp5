@@ -45,7 +45,7 @@ func TestMonitorASDUOctets(t *testing.T) {
 			[]byte{1, 0x81, 1, 3, 160, 68, 2, 0x38, 0x3b, 14, 13, 7}},
 		"ASDU 2": {NewTimeTaggedRelASDU(3, CauseSpontaneous, ev),
 			[]byte{2, 0x81, 1, 3, 160, 68, 2, 2, 1, 4, 3, 0x38, 0x3b, 14, 13, 7}},
-		"ASDU 3": {meas, []byte{3, 0x82, 2, 3, 160, 145, 0x00, 0x40, 0xfa, 0xff}},
+		"ASDU 3": {meas, []byte{3, 0x02, 2, 3, 160, 145, 0x00, 0x40, 0xfa, 0xff}},
 		"ASDU 4": {NewTimeTaggedMeasurandsASDU(3, CauseSpontaneous, TimeTaggedMeasurandsInfo{Fun: 128, Inf: 73,
 			Value: 1, RelativeTime: 0x0102, FaultNumber: 0x0304, Time: at}),
 			[]byte{4, 0x81, 1, 3, 128, 73, 0, 0, 0x80, 0x3f, 2, 1, 4, 3, 0x38, 0x3b, 14, 13}},

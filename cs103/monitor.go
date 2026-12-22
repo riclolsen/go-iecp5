@@ -81,7 +81,9 @@ func NewMeasurandsASDU(typ TypeID, commonAddr byte, cause Cause, info Measurands
 	if n := len(info.Values); n == 0 || n > limit {
 		return nil, ErrMeasurandCount
 	}
-	a := NewASDU(typ, asdu.VariableStruct{Number: byte(len(info.Values)), IsSequence: true}, cause, commonAddr)
+	// Unlike the other types, measurands are sent with SQ=0, although one FUN
+	// and INF covers all of them. Masters refuse them otherwise.
+	a := NewASDU(typ, asdu.VariableStruct{Number: byte(len(info.Values))}, cause, commonAddr)
 	a.AppendBytes(info.Fun, info.Inf)
 	for _, m := range info.Values {
 		if m.Val < measurandMin || m.Val > measurandMax {

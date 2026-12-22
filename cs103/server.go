@@ -264,6 +264,7 @@ func (sf *Server) handleFrame(frame *cs101.Frame, requests chan<- request) []byt
 	}
 	ctrl := frame.GetControlField()
 	addr := byte(frame.GetLinkAddress())
+	sf.Debug("RX control %02X address %d [% X]", frame.Control, addr, frame.ASDU)
 	broadcast := addr == GlobalCommonAddr
 	if addr != sf.config.LinkAddress && !broadcast {
 		sf.emit(sf.linkEvent(secevent.KindLinkForeignAddress, secevent.ActIgnored,
@@ -305,6 +306,13 @@ func (sf *Server) handleFrame(frame *cs101.Frame, requests chan<- request) []byt
 			return nil
 		}
 		return sf.notImplemented(ctrl, frame)
+	}
+
+	// The FCB means nothing before the first reset. Silence makes the master
+	// give up and reset the link, where an answer could keep it from doing so.
+	if !sf.linkActive.Load() {
+		sf.Debug("Ignoring function %d, the link has not been reset yet", ctrl.Fun)
+		return nil
 	}
 
 	// The FCB alternates over all frames with FCV=1. One that does not is the

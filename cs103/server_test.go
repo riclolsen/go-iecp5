@@ -392,6 +392,38 @@ func TestResets(t *testing.T) {
 	}
 }
 
+func TestSilenceBeforeTheFirstReset(t *testing.T) {
+	d := newDevice()
+	d.cmd = func(*Server, GeneralCommandInfo) error { t.Error("a command ran"); return nil }
+	b := newBench(t, d)
+	_ = b.srv.SendEvent(CauseSpontaneous, event(1))
+
+	// A master that kept its link state over a reconnect goes on polling. It
+	// gets no answer with either FCB, so that it resets the link.
+	cmd := NewGeneralCommandASDU(3, 160, 16, DCOOn, 5)
+	for _, fcb := range []bool{false, true} {
+		for name, f := range map[string]*cs101.Frame{
+			"class 1 poll": b.send(3, cs101.PrimFcReqData1, true, fcb, nil),
+			"class 2 poll": b.send(3, cs101.PrimFcReqData2, true, fcb, nil),
+			"command":      b.send(3, cs101.PrimFcUserDataConf, true, fcb, cmd),
+		} {
+			if f != nil {
+				t.Errorf("%s with FCB %v answered: %+v", name, fcb, f)
+			}
+		}
+	}
+	b.run()
+	if f := b.send(3, cs101.PrimFcReqStatus, false, false, nil); f == nil {
+		t.Error("no answer to the status request")
+	}
+
+	// The reset starts the link, and the waiting event is still there.
+	b.reset(PrimFcResetFCB)
+	if got := b.drain(); len(got) != 2 || got[0].Inf() != 1 || got[1].Type != TypIdentification {
+		t.Errorf("after the reset: %v", got)
+	}
+}
+
 func TestRepeatedFrames(t *testing.T) {
 	runs := 0
 	d := newDevice()
@@ -647,6 +679,8 @@ func TestServerReportsAFailedHandshake(t *testing.T) {
 
 func TestFaultLocationAndStartMessage(t *testing.T) {
 	b := newBench(t, newDevice())
+	b.reset(cs101.PrimFcResetLink)
+	b.drain()
 	_ = b.srv.SendFaultLocation(TimeTaggedMeasurandsInfo{Fun: 128, Inf: InfFaultLocation, Value: 1.5, FaultNumber: 2})
 	if err := b.srv.SendIdentification(CauseStartRestart); err != nil {
 		t.Fatal(err)
@@ -712,8 +746,8 @@ func TestServerConfig(t *testing.T) {
 // FuzzServerFrames feeds the device arbitrary control fields and user data.
 func FuzzServerFrames(f *testing.F) {
 	f.Add([]byte{0x40, 0x7a, 0x5a}, []byte{7, 0x81, 9, 3, 255, 0, 1})
-	f.Add([]byte{0x73, 0x5a, 0x7a}, []byte{20, 0x81, 20, 3, 160, 16, 2, 9})
-	f.Add([]byte{0x44, 0x53}, []byte{6, 0x81, 8, 255, 255, 0, 0, 0, 0, 0, 1, 1, 26})
+	f.Add([]byte{0x40, 0x73, 0x5a, 0x7a}, []byte{20, 0x81, 20, 3, 160, 16, 2, 9})
+	f.Add([]byte{0x47, 0x44, 0x73}, []byte{6, 0x81, 8, 255, 255, 0, 0, 0, 0, 0, 1, 1, 26})
 	f.Fuzz(func(t *testing.T, controls, raw []byte) {
 		if len(raw) > ASDUSizeMax || len(controls) > 32 {
 			return
