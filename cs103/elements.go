@@ -192,7 +192,11 @@ func (m Measurand) Float64() float64 {
 
 // CP32Time2a encodes a 4-octet binary time (milliseconds, minutes, hours
 // with summer-time flag). See IEC 60870-5-4.
+// The zero time is encoded with the IV (invalid) bit set and nothing else.
 func CP32Time2a(t time.Time, loc *time.Location) []byte {
+	if t.IsZero() {
+		return []byte{0, 0, 0x80, 0}
+	}
 	if loc == nil {
 		loc = time.UTC
 	}
@@ -431,7 +435,8 @@ func (a *ASDU) GetGeneralCommand() (GeneralCommandInfo, error) {
 
 func vsqOne() asdu.VariableStruct { return asdu.VariableStruct{Number: 1, IsSequence: true} }
 
-// NewTimeSyncASDU builds a control-direction ASDU 6 (time synchronization).
+// NewTimeSyncASDU builds an ASDU 6 (time synchronization). The device's reply
+// has the same layout as the request.
 func NewTimeSyncASDU(commonAddr byte, t time.Time) *ASDU {
 	a := NewASDU(TypTimeSync, vsqOne(), CauseTimeSync, commonAddr)
 	a.AppendBytes(FunGlobal, 0)

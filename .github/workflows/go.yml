@@ -47,6 +47,7 @@ jobs:
           go test ./asdu -run '^$' -fuzz '^FuzzValidateRequest$' -fuzztime 20s
           go test ./cs101 -run '^$' -fuzz '^FuzzParseFrame$' -fuzztime 20s
           go test ./cs103 -run '^$' -fuzz '^FuzzUnmarshalBinary$' -fuzztime 20s
+          go test ./cs103 -run '^$' -fuzz '^FuzzServerFrames$' -fuzztime 20s
           go test ./cs104 -run '^$' -fuzz '^FuzzParseAPDU$' -fuzztime 20s
 
   build:

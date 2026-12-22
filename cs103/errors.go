@@ -20,4 +20,7 @@ var (
 	ErrCauseZero        = errors.New("cs103: cause of transmission 0 is not used")
 	ErrLengthOutOfRange = errors.New("cs103: ASDU length exceeds maximum")
 	ErrTypeIDNotMatch   = errors.New("cs103: type identification does not match the decoder")
+	ErrMeasurandCount   = errors.New("cs103: number of measurands out of range")
+	ErrMeasurandRange   = errors.New("cs103: measurand does not fit in 13 bits")
+	ErrIdentification   = errors.New("cs103: identification takes up to 8 ASCII characters and 4 octets")
 )
