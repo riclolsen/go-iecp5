@@ -7,7 +7,7 @@ description: Build IEC 60870-5-104 (TCP), IEC 60870-5-101 (serial) and IEC 60870
 
 Module: `github.com/riclolsen/go-iecp5` (Go ≥ 1.25, GPL v3).
 Packages: `asdu` (101/104 application layer), `cs104` (TCP), `cs101` (serial),
-`cs103` (protection relays, serial, master only), `clog` (logging).
+`cs103` (protection relays, serial, master and device), `clog` (logging).
 Detailed docs: `docs/asdu.md`, `docs/cs104.md`, `docs/cs101.md`, `docs/cs103.md`.
 
 ## Pick the right endpoint
@@ -20,6 +20,7 @@ Detailed docs: `docs/asdu.md`, `docs/cs104.md`, `docs/cs101.md`, `docs/cs103.md`
 | Master on a serial line (RS-232/485) | `cs101.Client` |
 | Outstation on a serial line | `cs101.Server` |
 | Master for protection relays (serial) | `cs103.Client` |
+| Protection relay / relay simulator (serial) | `cs103.Server` |
 | 101/103 through a terminal server (serial-over-TCP) | same endpoints with `cfg.Transport = TransportTCPClient/Server` |
 
 Vocabulary: master = controlling station = client; outstation = RTU = slave =
@@ -267,7 +268,30 @@ Handler dispatch: ASDU 1/2 → `TimeTaggedHandler` (check `a.Coa`:
 ASDU 3/9 → `MeasurandsHandler` (`m.Values[i].Float64()` = fraction of full
 scale); ASDU 5 → `IdentificationHandler`; ASDU 8 → `GITerminationHandler`;
 rest → `ASDUHandler`. The device is identified by `a.CommonAddr`.
-Not implemented: generic services codecs, disturbance data, device side.
+Not implemented: generic services codecs, disturbance data.
+
+## Recipe: IEC 103 device (relay simulator)
+
+```go
+cfg := cs103.DefaultServerConfig()
+cfg.Serial = cs103.SerialConfig{Address: "COM5", BaudRate: 9600, DataBits: 8,
+	StopBits: serial.OneStopBit, Parity: serial.EvenParity}
+cfg.LinkAddress = 3 // also the common address of its ASDUs
+cfg.Identification = cs103.IdentificationInfo{
+	Fun: cs103.FunOvercurrentProtection, ASCII: "MYRELAY"} // up to 8 characters
+srv, err := cs103.NewServer(handler, cfg) // cs103.ServerHandlerInterface
+_ = srv.Start()
+
+_ = srv.SendEvent(cs103.CauseSpontaneous, cs103.TimeTaggedInfo{...})
+_ = srv.SendMeasurands(cs103.TypMeasurandsII, cs103.MeasurandsInfo{...})
+```
+
+The server answers resets, interrogations, time synchronization and commands
+by itself; handlers only supply the state (`InterrogationHandler`) or accept
+and refuse (`CommandHandler`: nil = positive, error = negative
+acknowledgement). Data waits until the master polls, and the master's initial
+reset discards it. After a command, report the new state with `SendEvent` and
+`CauseRemoteOperation`.
 
 ## Recipe: file transfer (fetching disturbance records)
 

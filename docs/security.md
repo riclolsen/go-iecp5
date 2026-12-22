@@ -5,7 +5,7 @@ instead of burying it in debug logs. It is report-only by default: nothing is
 rejected, throttled or disconnected until you set a policy that says so.
 
 Events are raised by `cs104` (server, client, special server), `cs101`
-(server, client), `cs103` (client) and `filetransfer`. They share one model,
+(server, client), `cs103` (server, client) and `filetransfer`. They share one model,
 in package `secevent`.
 
 ## Receiving events
@@ -102,8 +102,10 @@ func (h *H) ReadHandler(c asdu.Connect, a *asdu.ASDU, ioa asdu.InfoObjAddr) erro
 }
 ```
 
-`cs101` and `cs103` handlers do not receive the connection; call
-`server.ReportCyberEvent(e)` instead.
+`cs101` handlers do not receive the connection; call
+`server.ReportCyberEvent(e)` instead. `cs103` device handlers receive the
+server itself. The `cs103` server raises events but applies no
+`SecurityPolicy`: accept or refuse commands in the handler.
 
 ## Behaviour changes worth knowing
 

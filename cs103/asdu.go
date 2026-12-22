@@ -2,9 +2,10 @@
 // Use of this source code is governed by a version 3 of the GNU General
 // Public License, license that can be found in the LICENSE file.
 
-// Package cs103 implements the primary station (master) side of
-// IEC 60870-5-103, the companion standard for the informative interface of
-// protection equipment. The link layer is FT1.2 unbalanced (shared with
+// Package cs103 implements the primary station (master, Client) and the
+// secondary station (device, Server) of IEC 60870-5-103, the companion
+// standard for the informative interface of protection equipment. The link
+// layer is FT1.2 unbalanced (shared with
 // IEC 60870-5-101); the application layer uses the 103-specific ASDU layout:
 //
 //	| type ID | VSQ | cause | common address | FUN | INF | elements... |

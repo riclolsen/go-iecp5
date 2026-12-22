@@ -17,7 +17,7 @@ Requires Go 1.25+. Serial support uses [go.bug.st/serial](https://github.com/bug
 | [`asdu`](docs/asdu.md) | Application layer for 101/104: ASDU encode/decode for the standard type identifications, cause of transmission, quality descriptors, time tags |
 | [`cs104`](docs/cs104.md) | IEC 60870-5-104 client (master) and server (slave) over TCP/IP, with optional TLS |
 | [`cs101`](docs/cs101.md) | IEC 60870-5-101 primary station (master) and secondary station (slave) over serial, unbalanced (multi-drop) and balanced modes |
-| [`cs103`](docs/cs103.md) | IEC 60870-5-103 primary station (master) for protection equipment over serial, with its own 103 application layer (FUN/INF addressing, measurands, CP32 time) |
+| [`cs103`](docs/cs103.md) | IEC 60870-5-103 primary station (master) and secondary station (protection device) over serial or TCP, with its own 103 application layer (FUN/INF addressing, measurands, CP32 time) |
 | [`filetransfer`](docs/filetransfer.md) | IEC 60870-5-101/104 file transfer procedure (monitor direction) with a pluggable file store |
 | `clog` | Pluggable logging used by the transport packages |
 
@@ -204,6 +204,9 @@ j60870, wendy512/iec104 and cB-Sigma/iec60870, using the Docker images of
   identification collection, automatic time sync + general interrogation,
   cyclic measurand polling (class 2) with event fetch on ACD (class 1),
   general commands with RII-matched acknowledgements, multi-drop.
+- cs103 (device): identification after both kinds of reset, general
+  interrogation, time synchronization, commands with positive or negative
+  acknowledgement, events, fault data and cyclic measurands.
 - TCP-encapsulated 101/103: the FT1.2 frames of both serial protocols can
   be carried over a TCP stream (terminal server / serial-device server)
   instead of a local port — `Config.Transport` selects serial (default),
@@ -224,8 +227,8 @@ j60870, wendy512/iec104 and cB-Sigma/iec60870, using the Docker images of
   command ASDUs are delivered to the generic `ASDUHandler`, and the
   application decides how to confirm/execute them (the S/E bit is available
   via `QualifierOfCommand.InSelect`).
-- cs103: generic services (structured GIN/GDD/GID codecs), disturbance data
-  transfer (ASDU 23–31) and the secondary (device) side.
+- cs103: generic services (structured GIN/GDD/GID codecs) and disturbance
+  data transfer (ASDU 23–31).
 
 ## License
 
