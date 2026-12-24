@@ -49,6 +49,53 @@ type Server struct {
 	cyber secevent.Emitter
 	// guard applies the security policy; nil until SetSecurityPolicy.
 	guard *secevent.Guard
+	// spontaneous data a lost session left unconfirmed, sent first by
+	// the next session (SetRetainUnconfirmed); retainMax bounds it.
+	retainMu   sync.Mutex
+	retainMax  int
+	retained   [][]byte
+	retainNote func(string)
+}
+
+// SetRetainUnconfirmed makes the server keep the spontaneous ASDUs a lost
+// session left unconfirmed (at most max, the oldest dropped first) and send
+// them first on the next session that starts data transfer. For a
+// server with one controlling station at a time (one redundancy group);
+// max 0 turns it off. note, when not nil, is told what is kept.
+func (sf *Server) SetRetainUnconfirmed(max int, note func(string)) {
+	sf.retainMu.Lock()
+	sf.retainMax, sf.retainNote = max, note
+	if max <= 0 {
+		sf.retained = nil
+	}
+	sf.retainMu.Unlock()
+}
+
+func (sf *Server) retainData(d [][]byte) {
+	sf.retainMu.Lock()
+	defer sf.retainMu.Unlock()
+	if sf.retainMax <= 0 {
+		return
+	}
+	sf.retained = append(sf.retained, d...)
+	msg := fmt.Sprintf("connection lost: %d unconfirmed spontaneous ASDU(s) kept for the next connection", len(sf.retained))
+	if over := len(sf.retained) - sf.retainMax; over > 0 {
+		sf.retained = sf.retained[over:]
+		msg += fmt.Sprintf(" (%d oldest dropped)", over)
+	}
+	if sf.retainNote != nil {
+		sf.retainNote(msg)
+	} else {
+		sf.Warn("%s", msg)
+	}
+}
+
+func (sf *Server) takeRetained() [][]byte {
+	sf.retainMu.Lock()
+	defer sf.retainMu.Unlock()
+	r := sf.retained
+	sf.retained = nil
+	return r
 }
 
 // NewServer new a server, default config and default asdu.ParamsWide params
@@ -225,6 +272,11 @@ func (sf *Server) serve(listen net.Listener) error {
 				presetID:       id,
 				presetPeer:     &peer,
 			}
+			sf.retainMu.Lock()
+			if sf.retainMax > 0 {
+				sess.retain, sess.takeRetained = sf.retainData, sf.takeRetained
+			}
+			sf.retainMu.Unlock()
 			sf.mux.Lock()
 			sf.sessions[sess] = struct{}{}
 			sf.mux.Unlock()

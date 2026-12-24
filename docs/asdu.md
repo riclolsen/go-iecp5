@@ -320,7 +320,14 @@ in five, months to 12 in four, years to 99 in seven.
 
 A value outside its range is a fault in the sender, not a time, and the
 decoders return the **zero time** for it — the same signal they already use
-for the IV (invalid) bit and for a truncated tag. Check `IsZero()`.
+for a truncated tag. Check `IsZero()`.
+
+A CP56 or CP24 tag in range with the IV (invalid) bit set keeps its time, marked: check
+`IsTimeInvalid(t)`, and take the mark off with `ClearTimeInvalid(t)`. A time
+marked with `MarkTimeInvalid(t)` is encoded with IV set, so a gateway passes
+the bit on. The mark is one nanosecond past the millisecond, which the tags
+cannot carry: truncate to the millisecond a time that comes from a clock.
+Up to v0.7.1 a tag with IV set decoded to the zero time.
 
 This matters because the alternative is not a visible failure. `time.Date`
 normalises an out-of-range field into a neighbouring instant that reads as
@@ -382,8 +389,9 @@ Protection equipment uses `QualityDescriptorProtection`: `QDPGood`,
 - `CP24Time2a` — 3 octets, minutes+milliseconds only. On decode, date and
   hour come from the local clock; tags more than 5 minutes "ahead" are
   interpreted as belonging to the previous hour.
-- An invalid (IV bit) or truncated time decodes to the zero `time.Time`
-  (check with `t.IsZero()`).
+- A truncated or out of range time decodes to the zero `time.Time` (check with
+  `t.IsZero()`); one with the IV bit set keeps its value, marked (check with
+  `asdu.IsTimeInvalid(t)`).
 
 ## Diagnostics
 

@@ -53,7 +53,7 @@ func TestParseCP56Time2a(t *testing.T) {
 			"invalid flag", args{
 				[]byte{0x01, 0x02, 0x83, 0x04, 0x65, 0x06, 0x13},
 				nil},
-			time.Time{},
+			MarkTimeInvalid(tm0), // the time is kept, marked invalid
 		},
 		{"20190605", args{tm0CP56Time2aBytes, nil}, tm0},
 		{"20191215", args{tm1CP56Time2aBytes, time.UTC}, tm1},
@@ -104,8 +104,8 @@ func TestParseCP24Time2a(t *testing.T) {
 		{
 			"invalid flag",
 			args{[]byte{0x01, 0x02, 0x83}, nil},
-			0,
-			0,
+			513, // the time is kept, marked invalid
+			3,
 		},
 		{
 			"3 Minutes 513 Milliseconds",
@@ -173,5 +173,26 @@ func TestParseCP16Time2a(t *testing.T) {
 				t.Errorf("ParseCP16Time2a() = %v, want %v", got, tt.want)
 			}
 		})
+	}
+}
+
+// A time marked invalid is encoded with IV set and read back marked, and the mark is the only change.
+func TestTimeInvalidRoundTrip(t *testing.T) {
+	m := MarkTimeInvalid(tm0)
+	if !IsTimeInvalid(m) || IsTimeInvalid(tm0) || !ClearTimeInvalid(m).Equal(tm0) {
+		t.Fatalf("mark: %v %v", m, ClearTimeInvalid(m))
+	}
+	b := CP56Time2a(m, nil)
+	if b[2]&0x80 == 0 {
+		t.Fatalf("CP56 IV not set: % x", b)
+	}
+	if got := ParseCP56Time2a(b, nil); !got.Equal(m) {
+		t.Fatalf("CP56 read back %v, want %v", got, m)
+	}
+	if b := CP56Time2a(tm0, nil); b[2]&0x80 != 0 {
+		t.Fatalf("CP56 IV set on a valid time")
+	}
+	if b := CP24Time2a(m, nil); b[2]&0x80 == 0 {
+		t.Fatalf("CP24 IV not set")
 	}
 }

@@ -37,8 +37,38 @@ func CP56Time2a(t time.Time, loc *time.Location) []byte {
 	if dow == 0 {
 		dow = 7
 	}
-	return []byte{byte(msec), byte(msec >> 8), byte(ts.Minute()), summerTimeHour(ts),
+	return []byte{byte(msec), byte(msec >> 8), byte(ts.Minute()) | ivBit(t), summerTimeHour(ts),
 		dow<<5 | byte(ts.Day()), byte(ts.Month()), byte(ts.Year() - 2000)}
+}
+
+// The IV (invalid) bit of a binary time. A time read with IV set keeps its value and carries the
+// mark (one nanosecond past the millisecond, which the binary times cannot hold); a time carrying the
+// mark is encoded with IV set. Before, a time with IV set was decoded as no time at all.
+const timeInvalidMark = 1
+
+// MarkTimeInvalid returns t (to the millisecond) marked as an invalid time.
+func MarkTimeInvalid(t time.Time) time.Time {
+	return t.Truncate(time.Millisecond).Add(timeInvalidMark)
+}
+
+// IsTimeInvalid reports whether t carries the invalid-time mark.
+func IsTimeInvalid(t time.Time) bool {
+	return !t.IsZero() && t.Nanosecond()%int(time.Millisecond) == timeInvalidMark
+}
+
+// ClearTimeInvalid removes the mark.
+func ClearTimeInvalid(t time.Time) time.Time {
+	if IsTimeInvalid(t) {
+		return t.Add(-timeInvalidMark)
+	}
+	return t
+}
+
+func ivBit(t time.Time) byte {
+	if IsTimeInvalid(t) {
+		return 0x80
+	}
+	return 0
 }
 
 // summerTimeHour builds the hour octet: the hour in D4-D0 and the SU flag in
@@ -96,7 +126,15 @@ func ResolveSummerTime(t time.Time, su bool) time.Time {
 // The year is assumed to be in the 20th century.
 // See IEC 60870-5-4 § 6.8 and IEC 60870-5-101 second edition § 7.2.6.18.
 func ParseCP56Time2a(bytes []byte, loc *time.Location) time.Time {
-	if len(bytes) < 7 || bytes[2]&0x80 == 0x80 {
+	if len(bytes) < 7 {
+		return time.Time{}
+	}
+	if bytes[2]&0x80 == 0x80 { // keep the time, marked invalid
+		b := append([]byte(nil), bytes[:7]...)
+		b[2] &^= 0x80
+		if t := ParseCP56Time2a(b, loc); !t.IsZero() {
+			return MarkTimeInvalid(t)
+		}
 		return time.Time{}
 	}
 
@@ -148,13 +186,20 @@ func CP24Time2a(t time.Time, loc *time.Location) []byte {
 	}
 	ts := t.In(loc)
 	msec := ts.Nanosecond()/int(time.Millisecond) + ts.Second()*1000
-	return []byte{byte(msec), byte(msec >> 8), byte(ts.Minute())}
+	return []byte{byte(msec), byte(msec >> 8), byte(ts.Minute()) | ivBit(t)}
 }
 
 // ParseCP24Time2a 3 octets binary time, it is recommended that all time scales use UTC, read 3 bytes, and return a time
 // See companion standard 101, subclass 7.2.6.19.
 func ParseCP24Time2a(bytes []byte, loc *time.Location) time.Time {
-	if len(bytes) < 3 || bytes[2]&0x80 == 0x80 {
+	if len(bytes) < 3 {
+		return time.Time{}
+	}
+	if bytes[2]&0x80 == 0x80 { // keep the time, marked invalid
+		b := []byte{bytes[0], bytes[1], bytes[2] &^ 0x80}
+		if t := ParseCP24Time2a(b, loc); !t.IsZero() {
+			return MarkTimeInvalid(t)
+		}
 		return time.Time{}
 	}
 	x := int(binary.LittleEndian.Uint16(bytes))

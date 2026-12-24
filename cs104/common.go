@@ -18,6 +18,7 @@ const DefaultReconnectInterval = 1 * time.Minute
 type seqPending struct {
 	seq      uint16
 	sendTime time.Time
+	data     []byte // the ASDU, kept by a server that retains unconfirmed data
 }
 
 func openConnection(uri *url.URL, tlsc *tls.Config, timeout time.Duration) (net.Conn, error) {
