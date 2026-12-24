@@ -398,6 +398,15 @@ drain:
 	go sf.frameSendLoop()
 	go sf.handlerLoop()
 
+	// Whatever ends the protocol, finish the loops before returning: they use
+	// the port and context that the next connection replaces. The port is
+	// closed first, as a blocked write returns only then.
+	defer func() {
+		sf.connCancel()
+		_ = sf.port.Close()
+		sf.wg.Wait()
+	}()
+
 	// Initialize Timers
 	sf.t1Timer = time.NewTimer(sf.option.config.TimeoutResponseT1)
 	stopTimer(sf.t1Timer) // started when a confirmed frame is sent
@@ -412,7 +421,6 @@ drain:
 		select {
 		case <-sf.connCtx.Done(): // Connection context cancelled
 			sf.Debug("Connection context done, stopping protocol run.")
-			sf.wg.Wait() // Wait for loops to finish
 			return sf.connCtx.Err()
 
 		case <-sf.timerTrySend.C: // Link maintenance / poll / queued sends
