@@ -51,6 +51,14 @@ const (
 	DefaultTimeoutSendLinkMsg = 200 * time.Millisecond
 
 	DefaultMaxSendQueueSize = 100 // Example value, can be adjusted
+
+	// DefaultMaxRetries is how many times a confirmed frame that got no
+	// answer is repeated (same frame, FCB unchanged) before the link to that
+	// station is declared down.
+	DefaultMaxRetries = 3
+	MaxRetriesMax     = 255
+	// NoRetries disables the repeat of a confirmed frame that got no answer.
+	NoRetries = -1
 )
 
 // Config defines an IEC 60870-5-101 configuration.
@@ -102,6 +110,13 @@ type Config struct {
 
 	// Maximum size of the send queue (number of frames)
 	MaxSendQueueSize int
+
+	// MaxRetries is how many times the primary repeats a confirmed frame
+	// that got no answer within T1/T2, unchanged (same FCB, IEC 60870-5-2),
+	// before it declares the link to that station down. 0 means
+	// DefaultMaxRetries; NoRetries (-1) means no repeat at all.
+	// A "link busy" NACK is an answer: it does not use up a retry.
+	MaxRetries int
 
 	// Maximum length of the APDU (ASDU part of the frame)
 	MaxAPDULength uint8 // Range [1, 253] typically
@@ -175,6 +190,12 @@ func (sf *Config) Valid() error {
 		sf.TimeoutSendLinkMsg = DefaultTimeoutSendLinkMsg
 	} else if sf.TimeoutSendLinkMsg < TimeoutSendLinkMsgMin || sf.TimeoutSendLinkMsg > TimeoutSendLinkMsgMax {
 		return errors.New("timeout for sending link message out of range [1ms, 10s]")
+	}
+
+	if sf.MaxRetries == 0 {
+		sf.MaxRetries = DefaultMaxRetries
+	} else if sf.MaxRetries < NoRetries || sf.MaxRetries > MaxRetriesMax {
+		return errors.New("MaxRetries out of range [-1, 255]")
 	}
 
 	if sf.MaxSendQueueSize < 0 {

@@ -46,6 +46,14 @@ type SrvSession struct {
 	ackNoRcv  uint16 // inbound sequence number yet to be confirmed
 	// maps sendTime I-frames to their respective sequence number
 	pending []seqPending
+
+	// spontaneous data not confirmed when a session ends is handed to
+	// the server (retain) and sent first by the next session that starts
+	// data transfer (takeRetained, then resend). Nil unless the server
+	// retains unconfirmed data.
+	retain       func([][]byte)
+	takeRetained func() [][]byte
+	resend       [][]byte
 	//seqManage
 
 	status uint32
@@ -225,7 +233,7 @@ func (sf *SrvSession) run(ctx context.Context) {
 		}
 		sf.ackNoRcv = sf.seqNoRcv
 		sf.seqNoSend = (seqNo + 1) & 32767
-		sf.pending = append(sf.pending, seqPending{seqNo & 32767, time.Now()})
+		sf.pending = append(sf.pending, seqPending{seq: seqNo & 32767, sendTime: time.Now(), data: asdu1})
 
 		sf.Debug("TX iFrame %v", iAPCI{seqNo, sf.seqNoRcv})
 		sf.queueRaw(iframe)
@@ -240,6 +248,7 @@ func (sf *SrvSession) run(ctx context.Context) {
 		_ = sf.conn.Close() // chain trigger cancel
 		sf.wg.Wait()
 		sf.endCyber()
+		sf.handOverUnconfirmed()
 		if sf.connectionLost != nil {
 			sf.connectionLost(sf)
 		}
@@ -252,6 +261,13 @@ func (sf *SrvSession) run(ctx context.Context) {
 		// channel never delivers.
 		var toSend <-chan []byte
 		if isActive && seqNoCount(sf.ackNoSend, sf.seqNoSend) < sf.config.SendUnAckLimitK {
+			if len(sf.resend) > 0 { // data a lost session left unconfirmed goes first
+				o := sf.resend[0]
+				sf.resend = sf.resend[1:]
+				sendIFrame(o)
+				idleTimeout3Sine = time.Now()
+				continue
+			}
 			toSend = sf.sendASDU
 		}
 		select {
@@ -397,6 +413,12 @@ func (sf *SrvSession) run(ctx context.Context) {
 					sendUFrame(uStartDtConfirm)
 					isActive = true
 					everActive = true
+					if sf.takeRetained != nil {
+						if r := sf.takeRetained(); len(r) > 0 {
+							sf.Debug("resending %d unconfirmed ASDU(s) of a lost session", len(r))
+							sf.resend = append(r, sf.resend...)
+						}
+					}
 					// A new STARTDT supersedes a STOPDT still waiting for its
 					// acknowledgements. Left set, the next acknowledgement
 					// would emit a STOPDT con on a session the controlling
@@ -503,6 +525,49 @@ func (sf *SrvSession) connectStatus() uint32 {
 	status := atomic.LoadUint32(&sf.status)
 	sf.rwMux.RUnlock()
 	return status
+}
+
+// handOverUnconfirmed gives the server, when it retains unconfirmed data,
+// the spontaneous ASDUs this ending session sent without a confirmation or
+// had not sent yet, oldest first. IEC 60870-5-104 subclause 5.1: data
+// not acknowledged when a connection is lost is sent again on the next one,
+// as lib60870 does; a controlling station may then get some of it twice,
+// never miss it. Replies to commands and interrogations are not kept: they
+// belong to the lost connection.
+func (sf *SrvSession) handOverUnconfirmed() {
+	if sf.retain == nil {
+		return
+	}
+	var keep [][]byte
+	add := func(d []byte) {
+		if IsSpontaneousASDU(d) {
+			keep = append(keep, d)
+		}
+	}
+	for _, p := range sf.pending {
+		add(p.data)
+	}
+	for _, d := range sf.resend {
+		add(d)
+	}
+	sf.resend = nil
+	for {
+		select {
+		case d := <-sf.sendASDU:
+			add(d)
+			continue
+		default:
+		}
+		break
+	}
+	if len(keep) > 0 {
+		sf.retain(keep)
+	}
+}
+
+// IsSpontaneousASDU tells an encoded ASDU sent with cause spontaneous (3).
+func IsSpontaneousASDU(d []byte) bool {
+	return len(d) > 2 && d[2]&0x3f == 3
 }
 
 func (sf *SrvSession) cleanUp() {

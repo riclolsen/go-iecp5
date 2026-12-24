@@ -95,6 +95,8 @@ type Client struct {
 	pollIdx     int
 	lastSent    *pendingSend // outstanding confirmed frame (nil when link free)
 	retryCount  int
+	busyCount   int  // "link busy" NACKs for the outstanding frame
+	busyWait    bool // the T1 timer is the pause before repeating after a busy NACK
 	fcbExpected bool // balanced mode: expected FCB of the peer's next FCV frame
 
 	t1Timer      *time.Timer // Response timeout timer (T1/T2)
@@ -367,7 +369,7 @@ func (sf *Client) runProtocol() error {
 	atomic.StoreUint32(&sf.linkStatus, linkStateReset)
 	sf.initSecondaries()
 	sf.lastSent = nil
-	sf.retryCount = 0
+	sf.resetRetries()
 	sf.fcbExpected = true
 
 	// Clear any pending send queue from a previous connection
@@ -452,9 +454,20 @@ drain:
 				sf.Warn("T1 fired but no outstanding frame found.")
 				break
 			}
-			if sf.retryCount < 1 {
+			if sf.busyWait {
+				// the pause after a "link busy" NACK is over: repeat the
+				// same frame. The station did answer, so no retry is used.
+				sf.busyWait = false
+				if err := sf.sendFrameToChan(sf.lastSent.frame); err != nil {
+					sf.Error("Failed to repeat frame after link busy: %v", err)
+					return err
+				}
+				sf.t1Timer.Reset(sf.option.config.TimeoutResponseT1)
+				break
+			}
+			if sf.retryCount < sf.maxRetries() {
 				sf.retryCount++
-				sf.Warn("T1 timeout, retrying last confirmed frame (Retry %d)", sf.retryCount)
+				sf.Warn("T1 timeout, retrying last confirmed frame (Retry %d of %d)", sf.retryCount, sf.maxRetries())
 				// Resend the exact same frame (same FCB)
 				if err := sf.sendFrameToChan(sf.lastSent.frame); err != nil {
 					sf.Error("Failed to resend frame on T1 retry: %v", err)
@@ -463,9 +476,9 @@ drain:
 				sf.t1Timer.Reset(sf.option.config.TimeoutRepeatT2) // Use T2 for retry timeout
 			} else {
 				sec := sf.secs[sf.lastSent.addr]
-				sf.Error("T1 timeout after retry for station %d. Marking link inactive.", sf.lastSent.addr)
+				sf.Error("T1 timeout after %d retries for station %d. Marking link inactive.", sf.retryCount, sf.lastSent.addr)
 				sf.lastSent = nil
-				sf.retryCount = 0
+				sf.resetRetries()
 				if sec != nil {
 					sec.phase = phaseStatus
 					sec.wantClass1 = false
@@ -600,7 +613,27 @@ func (sf *Client) confirmPositive(addr uint16, addrValid bool) {
 		}
 	}
 	sf.lastSent = nil
+	sf.resetRetries()
+}
+
+// maxRetries is the number of repeats of an unanswered confirmed frame.
+func (sf *Client) maxRetries() int {
+	if n := sf.option.config.MaxRetries; n > 0 {
+		return n
+	} else if n == NoRetries {
+		return 0
+	}
+	return DefaultMaxRetries
+}
+
+// maxBusyRepeats bounds how long a station may keep answering "link busy"
+// to the same frame (each repeat waits T2) before the link is declared down.
+const maxBusyRepeats = 10
+
+func (sf *Client) resetRetries() {
 	sf.retryCount = 0
+	sf.busyCount = 0
+	sf.busyWait = false
 }
 
 // failTransaction aborts the outstanding transaction without toggling FCB
@@ -615,7 +648,7 @@ func (sf *Client) failTransaction(addr uint16) {
 		sec.wantClass1 = false
 	}
 	sf.lastSent = nil
-	sf.retryCount = 0
+	sf.resetRetries()
 	sf.updateLinkActive()
 }
 
@@ -669,8 +702,25 @@ func (sf *Client) handleIncomingFrame(frame *Frame) error {
 		case SecFcConfACK: // positive acknowledge
 			sf.confirmPositive(receivedAddr, true)
 
-		case SecFcConfNACK: // link busy — keep outstanding, T1/T2 will retry
-			sf.Warn("Received NACK (link busy) from station %d.", receivedAddr)
+		case SecFcConfNACK: // link busy: the frame was not taken, repeat it later
+			if p := sf.lastSent; p != nil && p.addr == receivedAddr {
+				// The station answered, so this is not a lost frame: it uses
+				// no retry. Repeat the same frame (same FCB) after T2.
+				sf.retryCount = 0
+				if sf.busyCount < maxBusyRepeats {
+					sf.busyCount++
+					sf.busyWait = true
+					sf.Warn("Station %d: link busy, repeating the same frame in %v (%d of %d).", receivedAddr, sf.option.config.TimeoutRepeatT2, sf.busyCount, maxBusyRepeats)
+					stopTimer(sf.t1Timer)
+					sf.t1Timer.Reset(sf.option.config.TimeoutRepeatT2)
+				} else {
+					sf.Error("Station %d: still link busy after %d repeats.", receivedAddr, maxBusyRepeats)
+					sf.busyWait = false
+					sf.retryCount = sf.maxRetries() // the running T1 ends the transaction
+				}
+			} else {
+				sf.Warn("Received NACK (link busy) from station %d with no frame outstanding.", receivedAddr)
+			}
 
 		case SecFcUserDataNoRep: // NACK: requested data not available
 			sf.Debug("Station %d: requested data not available.", receivedAddr)
@@ -1044,7 +1094,7 @@ func (sf *Client) sendPrimConfirmed(sec *secondaryState, fun byte, fcv bool) err
 	err := sf.sendFrameToChan(frame)
 	if err == nil {
 		sf.lastSent = &pendingSend{frame: frame, ctrl: ParseControlField(control), addr: sec.addr}
-		sf.retryCount = 0
+		sf.resetRetries()
 		stopTimer(sf.t1Timer)
 		sf.t1Timer.Reset(sf.option.config.TimeoutResponseT1)
 	}
@@ -1160,7 +1210,7 @@ func (sf *Client) _sendASDU(out outgoingASDU) error {
 	err = sf.sendFrameToChan(frame)
 	if err == nil {
 		sf.lastSent = &pendingSend{frame: frame, ctrl: ParseControlField(control), addr: sec.addr}
-		sf.retryCount = 0
+		sf.resetRetries()
 		stopTimer(sf.t1Timer)
 		sf.t1Timer.Reset(sf.option.config.TimeoutResponseT1)
 		// FCB toggles only after the positive confirm arrives.
