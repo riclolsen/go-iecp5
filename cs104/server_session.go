@@ -620,6 +620,15 @@ func (sf *SrvSession) updateAckNoOut(ackNo uint16) (ok bool) {
 	return true
 }
 
+// testCommand hands a valid test command to the application when it asks for
+// them, and confirms it otherwise.
+func (sf *SrvSession) testCommand(asduPack *asdu.ASDU) error {
+	if h, ok := sf.handler.(ServerTestCommandHandler); ok {
+		return h.TestCommandHandler(sf, asduPack)
+	}
+	return asduPack.SendReplyMirror(sf, asdu.ActivationCon)
+}
+
 func (sf *SrvSession) serverHandler(asduPack *asdu.ASDU) error {
 	defer func() {
 		if err := recover(); err != nil {
@@ -692,7 +701,7 @@ func (sf *SrvSession) serverHandler(asduPack *asdu.ASDU) error {
 		if ioa != asdu.InfoObjAddrIrrelevant {
 			return asduPack.SendReplyMirror(sf, asdu.UnknownIOA)
 		}
-		return asduPack.SendReplyMirror(sf, asdu.ActivationCon)
+		return sf.testCommand(asduPack)
 
 	case asdu.C_TS_TA_1: // TestCommand with time tag, the one of the 104 profile
 		if asduPack.Identifier.Coa.Cause != asdu.Activation {
@@ -705,7 +714,7 @@ func (sf *SrvSession) serverHandler(asduPack *asdu.ASDU) error {
 		if ioa != asdu.InfoObjAddrIrrelevant {
 			return asduPack.SendReplyMirror(sf, asdu.UnknownIOA)
 		}
-		return asduPack.SendReplyMirror(sf, asdu.ActivationCon)
+		return sf.testCommand(asduPack)
 
 	case asdu.C_RP_NA_1: // ResetProcessCmd
 		if asduPack.Identifier.Coa.Cause != asdu.Activation {
