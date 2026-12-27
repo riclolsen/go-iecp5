@@ -184,7 +184,8 @@ j60870, wendy512/iec104 and cB-Sigma/iec60870, using the Docker images of
 [interop/README.md](interop/README.md), including the gaps it found.
 
 `interop/otfabric/` tests file transfer of IEC 101, 103 and 104 against OT
-Fabric's tools and library, without Docker: `cd interop/otfabric && go test ./...`.
+Fabric's tools and library, and disturbance data against Open103 (the one test
+that needs Docker): `cd interop/otfabric && go test ./...`.
 See [its README](interop/otfabric/README.md).
 
 ## Implemented
