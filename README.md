@@ -18,7 +18,7 @@ Requires Go 1.25+. Serial support uses [go.bug.st/serial](https://github.com/bug
 | [`cs104`](docs/cs104.md) | IEC 60870-5-104 client (master) and server (slave) over TCP/IP, with optional TLS |
 | [`cs101`](docs/cs101.md) | IEC 60870-5-101 primary station (master) and secondary station (slave) over serial, unbalanced (multi-drop) and balanced modes |
 | [`cs103`](docs/cs103.md) | IEC 60870-5-103 primary station (master) and secondary station (protection device) over serial or TCP, with its own 103 application layer (FUN/INF addressing, measurands, CP32 time) |
-| [`filetransfer`](docs/filetransfer.md) | IEC 60870-5-101/104 file transfer procedure (monitor direction) with a pluggable file store |
+| [`filetransfer`](docs/filetransfer.md) | IEC 60870-5-101/104 file transfer procedure, both directions, with a pluggable file store |
 | `clog` | Pluggable logging used by the transport packages |
 
 Full documentation:
@@ -211,24 +211,24 @@ j60870, wendy512/iec104 and cB-Sigma/iec60870, using the Docker images of
   be carried over a TCP stream (terminal server / serial-device server)
   instead of a local port — `Config.Transport` selects serial (default),
   TCP dial-out or TCP listen, with optional TLS.
-- File transfer (`F_FR_NA_1` … `F_DR_TA_1`) in the monitor direction: ASDU
-  codecs in `asdu`, and the transfer procedure — directory call, select,
-  sectioning, segmentation, per-section checksum verification and retry —
-  in the `filetransfer` package, for both master and outstation, over a
-  pluggable file store.
+- File transfer (`F_FR_NA_1` … `F_DR_TA_1`) in both directions: ASDU codecs in
+  `asdu`, and the transfer procedure — directory call, select, sectioning,
+  segmentation, checksum and length verification, retry, deletion — in the
+  `filetransfer` package, for both master and outstation, over a pluggable file
+  store.
+- cs103 disturbance data (ASDU 23–31): list and recordings, for master and
+  device.
 
 ## Not implemented
 
-- File transfer in the **control** direction (master → outstation), and
-  `F_SC_NB_1` <127> (query log). The monitor direction is implemented; see
-  [the guide](docs/filetransfer.md) for the exact scope.
+- `F_SC_NB_1` <127> (query log). See [the guide](docs/filetransfer.md) for the
+  exact scope of file transfer.
 - IEC 62351-5 security/authentication ASDUs (`S_*`) — enumerated only.
 - Select-before-execute command supervision is left to the application:
   command ASDUs are delivered to the generic `ASDUHandler`, and the
   application decides how to confirm/execute them (the S/E bit is available
   via `QualifierOfCommand.InSelect`).
-- cs103: generic services (structured GIN/GDD/GID codecs) and disturbance
-  data transfer (ASDU 23–31).
+- cs103: generic services (structured GIN/GDD/GID codecs).
 
 ## License
 

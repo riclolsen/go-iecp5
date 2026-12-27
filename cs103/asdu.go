@@ -53,7 +53,7 @@ const (
 	TypGeneralCommand TypeID = 20 // general command
 	TypGenericCommand TypeID = 21 // generic command
 
-	// Disturbance data transfer (not implemented by this package)
+	// Disturbance data transfer, see DisturbanceReader and DisturbanceRecorder
 	TypListOfRecordedDisturbances    TypeID = 23
 	TypOrderDisturbanceTransmission  TypeID = 24
 	TypAckDisturbanceTransmission    TypeID = 25
@@ -93,6 +93,24 @@ func (t TypeID) String() string {
 		return "GeneralCommand<20>"
 	case TypGenericCommand:
 		return "GenericCommand<21>"
+	case TypListOfRecordedDisturbances:
+		return "ListOfRecordedDisturbances<23>"
+	case TypOrderDisturbanceTransmission:
+		return "OrderDisturbanceTransmission<24>"
+	case TypAckDisturbanceTransmission:
+		return "AckDisturbanceTransmission<25>"
+	case TypReadyDisturbanceData:
+		return "ReadyDisturbanceData<26>"
+	case TypReadyDisturbanceChannel:
+		return "ReadyDisturbanceChannel<27>"
+	case TypReadyDisturbanceTags:
+		return "ReadyDisturbanceTags<28>"
+	case TypTransmissionDisturbanceTags:
+		return "TransmissionDisturbanceTags<29>"
+	case TypTransmissionDisturbanceValues:
+		return "TransmissionDisturbanceValues<30>"
+	case TypEndDisturbanceTransmission:
+		return "EndDisturbanceTransmission<31>"
 	default:
 		return fmt.Sprintf("TypeID<%d>", byte(t))
 	}

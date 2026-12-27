@@ -606,6 +606,15 @@ func (sf *Server) enqueue1(a *ASDU, limit int) error {
 	return nil
 }
 
+// sendBulk buffers an ASDU of a long transmission. It uses at most half of the
+// buffer, so that events still find room.
+func (sf *Server) sendBulk(a *ASDU) error {
+	if !sf.IsConnected() {
+		return ErrUseClosedConnection
+	}
+	return sf.enqueue1(a, max(1, sf.config.MaxQueueSize/2))
+}
+
 // Send buffers an ASDU until the master polls for it: as class 2 when its
 // cause is CauseCyclic, as class 1 otherwise. A class 2 ASDU replaces one of
 // the same type, FUN and INF that is still waiting, so the master always gets
