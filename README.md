@@ -183,6 +183,10 @@ j60870, wendy512/iec104 and cB-Sigma/iec60870, using the Docker images of
 `IEC104_INTEROP=1 go test ./interop/` (needs Docker). See
 [interop/README.md](interop/README.md), including the gaps it found.
 
+`interop/otfabric/` tests file transfer of IEC 101, 103 and 104 against OT
+Fabric's tools and library, without Docker: `cd interop/otfabric && go test ./...`.
+See [its README](interop/otfabric/README.md).
+
 ## Implemented
 
 - All process information types in monitor direction, with and without
