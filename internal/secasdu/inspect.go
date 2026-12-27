@@ -63,6 +63,9 @@ type Inspector struct {
 	// profile104 enables the check that a type is among those IEC 60870-5-104
 	// selects; an IEC 60870-5-101 endpoint legitimately uses others.
 	profile104 bool
+	// filePushed is set once a file pushed by the master was reported. Only
+	// the goroutine of Inspect uses it.
+	filePushed bool
 }
 
 // Protocol says which companion standard an inspector serves.
@@ -202,8 +205,12 @@ func (in *Inspector) observe(a *asdu.ASDU, raw []byte) {
 		}
 	}
 	if asdu.IsFile(t) && asdu.IsMonitorDirection(t) {
-		ev(secevent.KindFileDownloadAttempt, secevent.ActObserved,
-			"the master is pushing a file (control-direction file transfer): a download to this station", nil)
+		// Reported once per file: its announcement, or a file ASDU without one.
+		if t == asdu.F_FR_NA_1 || !in.filePushed {
+			ev(secevent.KindFileDownloadAttempt, secevent.ActObserved,
+				"the master is pushing a file (control-direction file transfer): a download to this station", nil)
+		}
+		in.filePushed = true
 	} else if asdu.IsMonitorDirection(t) {
 		ev(secevent.KindProtoWrongDirection, secevent.ActObserved,
 			fmt.Sprintf("monitor-direction type %s received by the controlled station", t), nil)

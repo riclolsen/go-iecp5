@@ -10,7 +10,8 @@ package asdu
 
 // IsMonitorDirection reports whether t is sent from the controlled station
 // (outstation) to the controlling station: process information, end of
-// initialisation, and the monitor-direction half of file transfer.
+// initialisation, and the ASDUs that carry a file to the controlling station.
+// When a file is sent to the controlled station, those travel the other way.
 func IsMonitorDirection(t TypeID) bool {
 	switch {
 	case t >= M_SP_NA_1 && t <= M_ME_ND_1:
@@ -27,7 +28,8 @@ func IsMonitorDirection(t TypeID) bool {
 
 // IsControlDirection reports whether t is sent from the controlling station
 // to the controlled station: commands, system commands, parameters and the
-// control-direction half of file transfer.
+// ASDUs that request and acknowledge a file. When a file is sent to the
+// controlled station, those travel the other way.
 func IsControlDirection(t TypeID) bool {
 	switch {
 	case t >= C_SC_NA_1 && t <= C_BO_NA_1:

@@ -6,16 +6,24 @@
 // procedures (ASDU types F_FR_NA_1 <120> … F_DR_TA_1 <126>) on top of the
 // asdu package.
 //
-// Two components drive a transfer in the monitor direction, that is a file
-// travelling from the controlled station (outstation) to the controlling
-// station (master) — the common case, e.g. fetching disturbance records:
+// Files travel in the monitor direction, from the controlled station
+// (outstation) to the controlling station (master), for example to fetch
+// disturbance records, and optionally in the control direction. For most
+// programs one component per station is enough:
 //
-//	Sender   — controlled station side: offers files and serves them.
-//	Receiver — controlling station side: requests files and assembles them.
+//	Master     — controlling station: list, fetch, delete and send files with
+//	             calls that block until the result is known.
+//	Outstation — controlled station: serves the files of a Store, and stores
+//	             those the master sends if that is allowed.
 //
-// Both are transport agnostic: they act on an asdu.Connect and consume the
+// They are built from two event-driven parts, which can also be used alone:
+//
+//	Sender   — offers files and serves them.
+//	Receiver — requests files and assembles them.
+//
+// All are transport agnostic: they act on an asdu.Connect and consume the
 // ASDUs handed to them by the application's ASDU handler, so the same code
-// works with cs104 and (once wired) cs101 endpoints.
+// works with cs104 and cs101 endpoints.
 //
 //	sender := filetransfer.NewSender(store)
 //
@@ -64,8 +72,15 @@ var (
 	// ErrDeleteDisabled is returned for a delete request when the Sender has
 	// not been told to allow it.
 	ErrDeleteDisabled = errors.New("filetransfer: deleting files is not enabled")
-	// ErrFileTooLarge indicates a file longer than the protocol can describe.
+	// ErrFileTooLarge indicates a file longer than the protocol can describe,
+	// or longer than the receiver accepts.
 	ErrFileTooLarge = errors.New("filetransfer: file too large")
+	// ErrLength indicates a section or file shorter or longer than announced.
+	ErrLength = errors.New("filetransfer: length differs from the announced one")
+	// ErrAborted indicates a transfer given up by either station.
+	ErrAborted = errors.New("filetransfer: transfer aborted")
+	// ErrNoAnswer is returned when the peer stops answering.
+	ErrNoAnswer = errors.New("filetransfer: no answer from the station")
 )
 
 // A section is named by one octet, and section 0 is not used.
@@ -213,6 +228,23 @@ func (sf *MemStore) Delete(ioa asdu.InfoObjAddr, nof asdu.NameOfFile) error {
 // transport cannot re-enter a locked state machine.
 type action func(asdu.Connect) error
 
+// run sends the ASDUs of a transition.
+func run(c asdu.Connect, acts []action) error {
+	for _, act := range acts {
+		if err := act(c); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ackActions sends [F_AF_NA_1].
+func ackActions(ca asdu.CommonAddr, info asdu.AckFileOrSectionInfo) []action {
+	return []action{func(c asdu.Connect) error {
+		return asdu.AckFileOrSection(c, asdu.CauseOfTransmission{Cause: asdu.FileTransfer}, ca, info)
+	}}
+}
+
 // isFileASDU reports whether the type identification belongs to the file
 // transfer set handled by this package.
 func isFileASDU(t asdu.TypeID) bool {
@@ -253,8 +285,10 @@ func report(c asdu.Connect, a *asdu.ASDU, err error) {
 	kind := secevent.KindFileRejected
 	act := secevent.ActRejected
 	switch {
-	case errors.Is(err, ErrChecksum):
+	case errors.Is(err, ErrChecksum), errors.Is(err, ErrLength):
 		kind = secevent.KindFileChecksum
+	case errors.Is(err, ErrFileTooLarge):
+		kind = secevent.KindFileOversized
 	case errors.Is(err, ErrUnsupported):
 		kind, act = secevent.KindFileUnsupported, secevent.ActIgnored
 	}

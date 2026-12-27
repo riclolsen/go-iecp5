@@ -297,7 +297,7 @@ type FileReadyInfo struct {
 // single information object (SQ = 0).
 // [F_FR_NA_1] See companion standard 101, subclass 7.3.6.1
 // The cause of transmission (coa) is used for
-// monitor direction:
+// monitor direction, or control direction for a file sent to the outstation:
 // <13> := file transfer
 func FileReady(c Connect, coa CauseOfTransmission, ca CommonAddr, info FileReadyInfo) error {
 	if err := checkFileCause(c, coa, FileTransfer); err != nil {
@@ -349,7 +349,7 @@ type SectionReadyInfo struct {
 // a single information object (SQ = 0).
 // [F_SR_NA_1] See companion standard 101, subclass 7.3.6.2
 // The cause of transmission (coa) is used for
-// monitor direction:
+// monitor direction, or control direction for a file sent to the outstation:
 // <13> := file transfer
 func SectionReady(c Connect, coa CauseOfTransmission, ca CommonAddr, info SectionReadyInfo) error {
 	if err := checkFileCause(c, coa, FileTransfer); err != nil {
@@ -401,7 +401,7 @@ type CallOrSelectFileInfo struct {
 // object (SQ = 0).
 // [F_SC_NA_1] See companion standard 101, subclass 7.3.6.3
 // The cause of transmission (coa) is used for
-// control direction:
+// control direction, or monitor direction for a file sent to the outstation:
 // <5> := request (call directory)
 // <13> := file transfer
 func CallOrSelectFile(c Connect, coa CauseOfTransmission, ca CommonAddr, info CallOrSelectFileInfo) error {
@@ -450,7 +450,7 @@ type LastSectionOrSegmentInfo struct {
 // section, last segment; only a single information object (SQ = 0).
 // [F_LS_NA_1] See companion standard 101, subclass 7.3.6.4
 // The cause of transmission (coa) is used for
-// monitor direction:
+// monitor direction, or control direction for a file sent to the outstation:
 // <13> := file transfer
 func LastSectionOrSegment(c Connect, coa CauseOfTransmission, ca CommonAddr, info LastSectionOrSegmentInfo) error {
 	if err := checkFileCause(c, coa, FileTransfer); err != nil {
@@ -497,7 +497,7 @@ type AckFileOrSectionInfo struct {
 // section; only a single information object (SQ = 0).
 // [F_AF_NA_1] See companion standard 101, subclass 7.3.6.5
 // The cause of transmission (coa) is used for
-// control direction:
+// control direction, or monitor direction for a file sent to the outstation:
 // <13> := file transfer
 func AckFileOrSection(c Connect, coa CauseOfTransmission, ca CommonAddr, info AckFileOrSectionInfo) error {
 	if err := checkFileCause(c, coa, FileTransfer); err != nil {
@@ -544,7 +544,7 @@ type SegmentInfo struct {
 // single information object (SQ = 0).
 // [F_SG_NA_1] See companion standard 101, subclass 7.3.6.6
 // The cause of transmission (coa) is used for
-// monitor direction:
+// monitor direction, or control direction for a file sent to the outstation:
 // <13> := file transfer
 func FileSegment(c Connect, coa CauseOfTransmission, ca CommonAddr, info SegmentInfo) error {
 	if err := checkFileCause(c, coa, FileTransfer); err != nil {

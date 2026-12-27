@@ -157,8 +157,9 @@ func (sf *Client) inspect(a *asdu.ASDU, raw []byte) {
 		ev(secevent.KindProtoNotInProfile, secevent.ActObserved, fmt.Sprintf("type %s is not among the ASDUs IEC 60870-5-104 selects", t))
 	}
 
-	// Commands travel from master to outstation only.
-	if asdu.IsControlDirection(t) && !asdu.HasConfirmationCause(cause) && cause < asdu.UnknownTypeID {
+	// Commands travel from master to outstation only. File transfer ASDUs go
+	// both ways: the outstation calls and acknowledges a file sent to it.
+	if asdu.IsControlDirection(t) && !asdu.IsFile(t) && !asdu.HasConfirmationCause(cause) && cause < asdu.UnknownTypeID {
 		ev(secevent.KindProtoWrongDirection, secevent.ActObserved,
 			fmt.Sprintf("control-direction type %s with cause %d received by the controlling station", t, cause))
 	}

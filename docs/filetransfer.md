@@ -1,19 +1,87 @@
 # `filetransfer` — IEC 60870-5-101/104 file transfer
 
 The `filetransfer` package implements the file transfer procedures of
-IEC 60870-5-101 subclause 7.4.11 (used unchanged by IEC 60870-5-104) in the
-**monitor direction** — a file travelling from the controlled station
-(outstation) to the controlling station (master). That is the direction used
-in practice, for example to fetch disturbance records.
+IEC 60870-5-101 subclause 7.4.11 (used unchanged by IEC 60870-5-104). Files
+travel in the **monitor direction**, from the controlled station (outstation)
+to the controlling station (master), for example to fetch disturbance records,
+and optionally in the **control direction**.
 
-Two components drive a transfer. Both act on an `asdu.Connect` and consume
-the ASDUs handed to them by your ASDU handler, so they are transport
-agnostic:
+All components act on an `asdu.Connect` and consume the ASDUs handed to them by
+your ASDU handler, so they work with cs104 and cs101:
 
 | Type | Role | Station |
 |------|------|---------|
-| `Sender` | offers files, answers directory calls, serves sections/segments | controlled (outstation) |
-| `Receiver` | calls the directory, requests files, verifies and assembles them | controlling (master) |
+| `Master` | lists, fetches, sends and deletes files with calls that block until the result is known | controlling (master) |
+| `Outstation` | serves a `Store`; takes and deletes files if allowed | controlled (outstation) |
+| `Sender` | event-driven part: offers files, answers directory calls, serves sections/segments | either |
+| `Receiver` | event-driven part: calls the directory, requests files, verifies and assembles them | either |
+
+Most programs need only `Master` or `Outstation`. They are made of the other two.
+
+## Master
+
+```go
+files := filetransfer.NewMaster() // one per connection
+
+func (h *myHandler) ASDUHandler(c asdu.Connect, a *asdu.ASDU, _ *cs104.Server, _ int) error {
+	if handled, _ := files.Handle(c, a); handled {
+		return nil
+	}
+	// ... your data handling
+	return nil
+}
+
+// in any goroutine but the ASDU handler's
+dir, err := files.Directory(ctx, client, 1)
+data, err := files.Fetch(ctx, client, 1, 100, asdu.FileDisturbanceData, save, progress)
+err = files.Send(ctx, client, 1, 200, asdu.FileTransparent, data, progress)
+err = files.Delete(ctx, client, 1, 100, asdu.FileDisturbanceData)
+```
+
+- One operation runs at a time; others wait for it.
+- `save`, a `func([]byte) error` that may be nil, runs **before** the station gets
+  the final acknowledgement. Stations may discard a file that was acknowledged
+  (lib60870 does), so store the file there. If it fails, the file is refused.
+- An operation fails with `ErrNoAnswer` when nothing arrives for `SetTimeout`
+  (default 30 s). A section must fit in that time. When it fails or its context
+  ends, the station is told to stop.
+- Call `Abort` when the connection is lost. The operation ends with `ErrAborted`.
+- `SetMaxFileSize` limits the size, `SetAnnounceHandler` reports files a station
+  announces. They are not fetched on their own.
+- A station without files may stay silent, which gives `ErrNoAnswer`. An
+  `Outstation` answers, and the list is empty.
+- The standard does not say how a deletion is confirmed. When the station does
+  not answer, `Delete` looks the file up in the directory.
+
+## Outstation
+
+```go
+files := filetransfer.NewOutstation(store) // one per connection, any may share the store
+files.SetAllowUpload(true)                 // off by default
+files.SetAllowDelete(true)                 // off by default
+files.Receiver().SetMaxFileSize(1 << 20)
+files.Receiver().SetAcceptHandler(func(ca asdu.CommonAddr, e filetransfer.Entry) error {
+	return nil // an error refuses the file
+})
+
+func (h *myHandler) ASDUHandler(c asdu.Connect, a *asdu.ASDU) error {
+	if handled, _ := files.Handle(c, a); handled {
+		return nil // never return its error: cs104 would refuse the ASDU again
+	}
+	// ... your own types
+	return nil
+}
+```
+
+`files.Sender().Offer` announces a file. `SetDoneHandler` on the sender tells
+when the master has acknowledged one. A received file is written to the store
+before it is acknowledged.
+
+A deletion and an empty directory have no standard answer. The outstation
+confirms a deletion with a positive file acknowledgement, and answers the call of
+an empty directory with a negative one carrying "unexpected name of file".
+
+## The event-driven parts
 
 The ASDU codecs themselves live in the `asdu` package
 (`asdu.FileReady`, `asdu.FileSegment`, `asdu.GetFileDirectory`, …) and can
@@ -80,7 +148,10 @@ acknowledges it, and finally acknowledges the file and delivers it to the
 file handler (and to the `Store`, when one was given).
 
 If the outstation refuses the request, `Handle` returns `ErrFileNotFound` or
-`ErrRefused` and the receiver is ready for the next one. A requested
+`ErrRefused` and the receiver is ready for the next one. `SetErrorHandler`
+receives every failure that ends a transfer, `SetProgressHandler` each completed
+section. The receiver has no timeout: call `Cancel` when a station stops
+answering. A requested
 directory is delivered to the handler once, complete, when the entry flagged
 as the last one arrives.
 
@@ -105,7 +176,7 @@ selected file into sections of at most `SetSectionSize` octets (default
 `DefaultSectionSize` = 4096), and each section into segments that fit one
 ASDU (`asdu.Params.MaxSegmentSize()`, 236 octets with the 104 standard
 parameters). A section rejected by the master — a checksum mismatch — is
-served again. A file that would need more than 255 sections, the most the
+served again, up to five times. A file that would need more than 255 sections, the most the
 protocol can number, gets larger sections than configured; a file over
 16 MiB − 1 cannot be described at all and is refused with `ErrFileTooLarge`.
 A directory too long for one ASDU is sent as several.
@@ -151,12 +222,23 @@ outstation                              master
 ```
 
 The directory call is a single exchange: `F_SC_NA_1` with SCQ = 0 answered
-by `F_DR_TA_1`. All transfer ASDUs use cause of transmission 13
+by `F_DR_TA_1`.
+
+In the control direction the same exchange runs the other way round. The
+outstation answers the file ready by requesting the file (SCQ = 2), and refuses
+it by sending the file ready back with a negative "unknown information object
+address". All transfer ASDUs use cause of transmission 13
 (`asdu.FileTransfer`); the directory uses 5 (`Request`) or 3 (`Spontaneous`).
 
 Each section carries a checksum (`CHS`, the arithmetic sum of its segment
-octets modulo 256) which the receiver verifies before acknowledging — this
-is the integrity check of the procedure and it is enforced.
+octets modulo 256) which the receiver verifies before acknowledging. One octet
+does not catch every error, so the receiver also compares the length of each
+section and of the file with the announced one, unless that is zero. A checksum
+of the whole file of zero counts as not given.
+
+Either station can give up: the receiver deactivates the file (SCQ = 3, or a
+negative file acknowledgement in the control direction), the sender sends a last
+section with LSQ = 2.
 
 ## Throughput
 
@@ -170,30 +252,31 @@ sender then waits for room, giving up after 30 s without any.
 
 ## Limits and non-goals
 
-- **Monitor direction only.** Files travelling master → outstation
-  (the control direction of the same ASDUs) are not implemented.
 - **One transfer at a time** per `Sender`/`Receiver`, which is what the
   standard's procedure provides for. `RequestFile` returns `ErrBusy` while
   another transfer is running.
 - `F_SC_NB_1` <127> (QueryLog / request archive file, an edition 2
   extension) is **not** implemented.
-- The announced length of file (LOF) is carried through to the directory and
-  the file-ready ASDU but is not enforced against the assembled length; the
-  per-section checksum is the integrity check.
 - The IEC 60870-5-103 disturbance data transfer (ASDU 23–31) is a different
-  service and is not implemented.
+  service, see [the cs103 guide](cs103.md#disturbance-data).
 
 ## Verification status
 
 The transfer is covered by an in-process loopback (every ASDU round-tripped
 through the wire codecs, including multi-section files, empty files, a
-corrupted segment forcing a section retry, and directory calls) and by an
-end-to-end transfer over a real TCP cs104 connection. The ASDU layouts are
-pinned by byte-level tests in the `asdu` package.
+corrupted segment forcing a section retry, and directory calls) and by
+transfers in both directions over real TCP connections, with cs104 and with cs101
+in balanced and unbalanced mode. The ASDU layouts are pinned by byte-level tests
+in the `asdu` package.
 
-It has **not** been verified against a third-party implementation or a real
-device. Before relying on it in the field, test against your counterpart
-equipment or a reference stack such as lib60870.
+It was checked by hand against the current lib60870-C (server) and lib60870.NET
+(server and client) over 104: directory (.NET only, C does not implement it),
+fetching, sending, and refusals. These two do not implement deletion. A
+lib60870.NET client does not understand the refusal of an unknown file and runs
+into its timeout.
+
+It has **not** been verified against a real device. Test against your
+counterpart equipment before relying on it in the field.
 
 ## Working examples
 
