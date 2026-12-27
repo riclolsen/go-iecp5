@@ -88,4 +88,5 @@ Bump `defaultTag`, copy `tests/cases.tsv` of that release over
 ## File transfer for every standard
 
 [otfabric/](otfabric/README.md) tests file transfer of IEC 101, 103 and 104
-against OT Fabric's tools and library. It needs no Docker.
+against OT Fabric's tools and library, and disturbance data against Open103.
+Only the Open103 test needs Docker.

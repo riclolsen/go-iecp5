@@ -23,16 +23,16 @@ const (
 	samples   = 210 // several ASDU 30 per channel, the last one not full
 )
 
-// recording is the disturbance used in both directions.
-func recording() *cs103.Disturbance {
+// recording is a disturbance of that many values per channel.
+func recording(samples int) *cs103.Disturbance {
 	d := &cs103.Disturbance{
 		FaultNumber: fault, GridFaults: 3, Samples: samples, Interval: 625 * time.Microsecond,
 		Time: time.Date(2026, 3, 9, 14, 25, 30, 500e6, time.UTC),
 		Tags: []cs103.DisturbanceTag{
 			{Position: 0, Fun: 160, Inf: 84, State: cs103.DPIOff},
 			{Position: 0, Fun: 160, Inf: 68, State: cs103.DPIOff},
-			{Position: 12, Fun: 160, Inf: 84, State: cs103.DPIOn},
-			{Position: 180, Fun: 160, Inf: 68, State: cs103.DPIOn},
+			{Position: uint16(samples / 2), Fun: 160, Inf: 84, State: cs103.DPIOn},
+			{Position: uint16(samples * 6 / 7), Fun: 160, Inf: 68, State: cs103.DPIOn},
 		},
 	}
 	for i, ch := range []byte{cs103.ChannelIL1, cs103.ChannelIL2, 64} {
@@ -117,7 +117,7 @@ func (h *master103) ASDUHandlerAll(*cs103.ASDU) error             { return nil }
 
 // go-iecp5 as controlling system of "iec103ctl server start".
 func TestIEC103DisturbanceReader(t *testing.T) {
-	want := recording()
+	want := recording(samples)
 	sim := startSimulator(t, "iec103ctl", model103(want))
 
 	cfg := cs103.DefaultConfig()
@@ -175,6 +175,7 @@ func TestIEC103DisturbanceReader(t *testing.T) {
 // relay103 is a go-iecp5 device with a disturbance recorder.
 type relay103 struct {
 	recorder chan *cs103.DisturbanceRecorder // holds the recorder
+	onGI     func()                          // when set, runs at a general interrogation
 	errs     lockedErrors
 }
 
@@ -188,6 +189,9 @@ func (h *relay103) ASDUHandler(_ *cs103.Server, a *cs103.ASDU) error {
 }
 
 func (h *relay103) InterrogationHandler(*cs103.Server, byte) ([]cs103.TimeTaggedInfo, error) {
+	if h.onGI != nil {
+		h.onGI()
+	}
 	return nil, nil
 }
 func (h *relay103) CommandHandler(*cs103.Server, cs103.GeneralCommandInfo) error { return nil }
@@ -208,7 +212,7 @@ func TestIEC103DisturbanceRecorder(t *testing.T) {
 	}
 	rec := cs103.NewDisturbanceRecorder(srv, cs103.FunOvercurrentProtection)
 	h.recorder <- rec
-	want := recording()
+	want := recording(samples)
 	if err := rec.Add(cs103.DisturbanceEntry{Trip: true}, want); err != nil {
 		t.Fatal(err)
 	}
