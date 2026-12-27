@@ -318,6 +318,21 @@ func TestFileQualifierCodecs(t *testing.T) {
 	}
 }
 
+// A directory sent as a sequence (SQ = 1) has one address for all entries.
+func TestFileDirectorySequence(t *testing.T) {
+	entry := []byte{1, 0, 0x10, 0, 0, 0, 0, 0, 0, 0, 1, 1, 26} // NOF, LOF, SOF, time
+	raw := append([]byte{byte(F_DR_TA_1), 0x82, byte(Request), 0, 1, 0, 0x30, 0x75, 0}, entry...)
+	raw = append(raw, entry...)
+	a := NewEmptyASDU(ParamsWide)
+	if err := a.UnmarshalBinary(raw); err != nil {
+		t.Fatal(err)
+	}
+	got := a.GetFileDirectory()
+	if len(got) != 2 || got[0].Ioa != 30000 || got[1].Ioa != 30001 || got[1].Nof != 1 || got[1].LengthOfFile != 16 {
+		t.Fatalf("directory = %+v", got)
+	}
+}
+
 func TestFileChecksum(t *testing.T) {
 	if got := FileChecksum([]byte{0xaa, 0xbb, 0xcc}); got != 0x31 {
 		t.Fatalf("FileChecksum() = 0x%02x, want 0x31", got)

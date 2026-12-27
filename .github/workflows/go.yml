@@ -89,3 +89,18 @@ jobs:
           files: ./coverage
           flags: unittests
           verbose: true
+
+  interop-filetransfer:
+    name: File transfer interop with OT Fabric
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: interop/otfabric/go.mod
+          cache-dependency-path: interop/otfabric/go.sum
+
+      - name: Test
+        working-directory: interop/otfabric
+        run: go test -v -race ./...

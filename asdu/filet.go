@@ -641,9 +641,16 @@ func FileDirectory(c Connect, coa CauseOfTransmission, ca CommonAddr, infos ...D
 func (sf *ASDU) GetFileDirectory() []DirectoryInfo {
 	defer sf.restoreInfoObj(sf.InfoObj)
 	info := make([]DirectoryInfo, 0, sf.Variable.Number)
+	var ioa InfoObjAddr
 	for i := 0; i < int(sf.Variable.Number); i++ {
+		// A sequence (SQ = 1) carries the address of its first entry only.
+		if i == 0 || !sf.Variable.IsSequence {
+			ioa = sf.DecodeInfoObjAddr()
+		} else {
+			ioa++
+		}
 		info = append(info, DirectoryInfo{
-			Ioa:          sf.DecodeInfoObjAddr(),
+			Ioa:          ioa,
 			Nof:          sf.DecodeNameOfFile(),
 			LengthOfFile: sf.DecodeLengthOfFile(),
 			Sof:          ParseStatusOfFile(sf.DecodeByte()),

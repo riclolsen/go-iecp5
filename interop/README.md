@@ -84,3 +84,8 @@ These tests found, and the library now fixes, four gaps of go-iecp5:
 Bump `defaultTag`, copy `tests/cases.tsv` of that release over
 `testdata/cases.tsv` (keep the two header lines), run the suite, and adjust
 `testdata/known-gaps.tsv`.
+
+## File transfer for every standard
+
+[otfabric/](otfabric/README.md) tests file transfer of IEC 101, 103 and 104
+against OT Fabric's tools and library. It needs no Docker.
